@@ -2,10 +2,14 @@
 # model-audit.sh <session-id> [project-dir-name] [--expect <agent-type>=<model-id>]... [--allow-background-haiku]
 # Reads Claude Code transcripts (main + subagents) and prints which model produced each assistant message.
 # Output: one line per transcript  "<main|agent-id>\t<agent type or ->\t<model=count ...>"  then  "models: <id>=<count> ..."
-# Exit: 0 ok, 1 --expect mismatch, 2 transcript has assistant messages but no "model" field (format is internal; never guess), 64 usage.
+# Exit: 0 ok, 1 --expect mismatch, 2 transcript has assistant messages but no "model" field (format is internal; never guess), 64 usage,
+#       69 no Python 3.9 or newer found (python3, python or py -3).
 # Read-only. Env MODEL_AUDIT_PROJECTS_DIR overrides ~/.claude/projects (used by the test).
 export MSYS_NO_PATHCONV=1
-python - "$@" <<'PY'
+src="${BASH_SOURCE[0]}"; case "$src" in */*) here="${src%/*}" ;; *) here="." ;; esac
+. "$here/find-python.sh"
+find_python || { echo "ERROR: $PYTHON_MISSING_MSG" >&2; exit 69; }
+"${PYTHON[@]}" - "$@" <<'PY'
 import sys, os, json, glob, collections
 
 args = sys.argv[1:]
