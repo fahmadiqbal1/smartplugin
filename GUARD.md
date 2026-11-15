@@ -64,8 +64,14 @@ installed from, recorded in `installed_plugins.json`. After merging:
 
 1. Note the merged commit (`git rev-parse HEAD` on `main`) and the exact revision to roll back to.
 2. Update or reinstall the plugin, then restart Claude Code (`install.sh` prints the commands).
-3. Confirm what is loaded: `~/.claude/plugins/installed_plugins.json` shows the `installPath`, `version` and
-   `gitCommitSha` for `fahmad-pipeline@fahmad-pipeline-local`. They must match step 1.
+3. Confirm what is loaded. `~/.claude/plugins/installed_plugins.json` shows the `installPath`, `version` and
+   `gitCommitSha` for `fahmad-pipeline@fahmad-pipeline-local`; they must match step 1. That file is not proof of which
+   copy runs: the cache can hold an old revision while Claude executes the hook from the marketplace folder (this was
+   seen on 2026-11-15). So also run the **push-guard canary** through Claude Code:
+   `git -C /nonexistent-canary-dir push origin canary-branch`
+   It is harmless either way. The current guard refuses it ("the repository this push runs in cannot be determined");
+   an older guard lets it run and git answers "cannot change to ...". Expect the refusal. Together with the existing
+   `/work` secret-file canary (`cat .env.pipeline-canary-does-not-exist`), it shows the loaded guard is the new one.
 4. Run the guard suite against the installed hook, using local fixtures only (nothing is pushed):
    `GUARD_HOOK="<installPath>/hooks/guard-git.sh" bash tests/test-guard-repos.sh`
 5. Check Python selection with the installed scripts: `bash "<installPath>/scripts/model-audit.sh"` must print its usage
