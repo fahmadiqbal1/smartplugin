@@ -242,15 +242,35 @@ def configured_push_specs(repo, remote):
     return specs + [v for k, v in repo.overrides if re.match(pattern, k, re.I)]
 
 
+def git_bool(value):
+    """Git's boolean rules: true/yes/on, false/no/off/empty, or an integer (any nonzero is true).
+    Anything else is a configuration error in git; treat it as true so the push is not waved through."""
+    v = value.strip().lower()
+    if v in ("true", "yes", "on"):
+        return True
+    if v in ("false", "no", "off", ""):
+        return False
+    m = re.match(r"^([+-]?\d+)[kmg]?$", v)
+    return bool(int(m.group(1))) if m else True
+
+
 def mirror_remote(repo, remote):
-    """Name of a selected remote that has remote.<name>.mirror enabled (then a plain push mirrors every ref), or None."""
+    """Name of a selected remote whose effective remote.<name>.mirror is true (then a plain push mirrors every ref).
+    The last setting wins, and -c overrides come after the files."""
     pattern = r"^remote\..*\.mirror$" if remote is None else r"^remote\.%s\.mirror$" % re.escape(remote)
-    r = run_git(repo.base, "config", "--get-regexp", pattern)
-    lines = r.stdout.split("\n") if r.returncode == 0 else []
-    lines += ["%s %s" % (k, v) for k, v in repo.overrides if re.match(pattern, k, re.I)]
-    for line in lines:
-        key, _, value = line.partition(" ")           # a key with no value is a boolean true
-        if key and value.strip().lower() in ("", "true", "yes", "on", "1"):
+    r = run_git(repo.base, "config", "--type=bool", "--get-regexp", pattern)
+    if r.returncode not in (0, 1):
+        raise Deny("a remote's mirror setting is not a valid boolean, so the push cannot be checked.")
+    effective = {}
+    for line in r.stdout.split("\n") if r.returncode == 0 else []:
+        key, _, value = line.partition(" ")           # --type=bool prints a canonical true or false
+        if key:
+            effective[key.lower()] = value.strip() == "true"
+    for key, value in repo.overrides:
+        if re.match(pattern, key, re.I):
+            effective[key.lower()] = git_bool(value)
+    for key, on in effective.items():
+        if on:
             return key[len("remote."):-len(".mirror")]
     return None
 

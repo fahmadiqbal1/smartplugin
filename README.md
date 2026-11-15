@@ -64,3 +64,7 @@ A guess is built on only when you approve it in writing.
 - Mark a goal done on an agent's say-so: only the orchestrator, only on saved command output.
 - Build on a guess about the ticket that you have not approved.
 - Put files in the product repository.
+
+## The guard
+
+What the push guard covers, the command forms it supports, what it refuses when it cannot tell, and how to verify an installed copy are in [GUARD.md](GUARD.md). GitHub branch protection on `main` is the enforcement; the guard is a seatbelt.

@@ -6,7 +6,10 @@
 export MSYS_NO_PATHCONV=1
 set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-HOOK="$here/../hooks/guard-git.sh"
+# GUARD_HOOK=<path to guard-git.sh> runs this whole suite against another copy of the hook, for example the installed
+# plugin: GUARD_HOOK="<installPath>/hooks/guard-git.sh" bash tests/test-guard-repos.sh
+HOOK="${GUARD_HOOK:-$here/../hooks/guard-git.sh}"
+HOOKDIR="$(cd "$(dirname "$HOOK")" && pwd)"
 . "$here/../scripts/find-python.sh"
 find_python || { echo "$PYTHON_MISSING_MSG"; exit 69; }
 
@@ -42,6 +45,10 @@ git -C "$MAPPED" config remote.origin.push refs/heads/feature/q:refs/heads/dev
 MIRROR=$(mkrepo mirror-repo feature/r); git -C "$MIRROR" config remote.origin.mirror true   # a plain push to it mirrors every ref
 MIRROR2=$(mkrepo mirror2-repo feature/r2); git -C "$MIRROR2" config remote.origin.url ../x   # a different remote is not affected
 git -C "$MIRROR2" config remote.backup.mirror true
+MIRRORN=$(mkrepo mirrorn-repo feature/r3); git -C "$MIRRORN" config remote.origin.mirror 2      # any nonzero integer is true for git
+MIRRORE=$(mkrepo mirrore-repo feature/r4); git -C "$MIRRORE" config remote.origin.mirror ""     # an empty value is false
+MIRRORB=$(mkrepo mirrorb-repo feature/r5); git -C "$MIRRORB" config remote.origin.mirror maybe # git rejects this: do not guess
+MIRRORL=$(mkrepo mirrorl-repo feature/r6); git -C "$MIRRORL" config --add remote.origin.mirror true; git -C "$MIRRORL" config --add remote.origin.mirror false   # the last value wins
 MATCH=$(mkrepo match-repo feature/m); git -C "$MATCH" config push.default matching
 LOCAL=$(mkrepo local-repo feature/l)      # private-history is a local-only branch here
 git -C "$LOCAL" branch private-history; git -C "$LOCAL" config --add pipeline.localonly private-history
@@ -89,6 +96,29 @@ expect "main: bash -c does not hide the push"                 DENY  "$MAIN" "bas
 expect "main: eval does not hide the push"                    DENY  "$MAIN" "eval \"git push origin HEAD\""
 expect "main: a command substitution does not hide the push"  DENY  "$MAIN" "echo \$(git push origin HEAD)"
 expect "main: a push after another command is judged"         DENY  "$MAIN" "git fetch origin && git push -u origin HEAD"
+
+echo "== ordinary /work operations still pass (the commands the skills and agents actually use)"
+# From skills/*, agents/* and rules/*: a guard that blocked these would pass every denial test and still break the workflow.
+for c in "git status -sb" "git fetch origin" "git fetch origin --prune" "git pull --ff-only" "git diff --stat dev...HEAD" \
+         "git diff --name-only dev...feature/x" "git log dev..HEAD --oneline" "git log dev..feature/x --format=%an | sort -u" \
+         "git branch -r --list '*proj-123*'" "git remote get-url origin" "git show HEAD:README.md" \
+         "git merge-tree --write-tree --name-only feature/x dev" "git merge --abort" "git rebase --abort" \
+         "git switch feature/other" "git switch -c feature/new origin/dev" \
+         "git worktree add \"\$HOME/claude-worktrees/repo/trial-merge\" -b trial/A-B dev" \
+         "gh pr create --base dev --title x --body-file body.md" "gh pr view" "gh pr checks" \
+         "gh pr list --search PROJ-123 --state all" "python3 scripts/ledger.py status example-repo PROJ-123" \
+         "git -C \"$FEAT\" add src/a.py" "git -C \"$FEAT\" commit -m 'Add a (PROJ-123)'" \
+         "git -C \"$FEAT\" push -u origin feature/x" "git -C \"$FEAT\" push origin HEAD" \
+         "git -C \"$FEAT\" push --force-with-lease origin feature/x" "git -C \"$FEAT\" push --force-with-lease" \
+         "git push --force-with-lease --force-if-includes origin feature/x" "git push -u origin feature/x"; do
+  expect "feature branch allows: $c" ALLOW "$FEAT" "$c"
+done
+expect "protected-branch checkout still allows read-only git" ALLOW "$MAIN" "git status && git fetch origin && git log --oneline -3"
+expect "protected-branch checkout still allows creating a feature branch" ALLOW "$MAIN" "git switch -c feature/new"
+expect "protected-branch checkout allows pushing a named feature branch" ALLOW "$MAIN" "git push -u origin feature/new"
+expect "the same ordinary pushes in the target repo, chosen with -C from a protected checkout" ALLOW "$MAIN" "git -C \"$FEAT\" push -u origin feature/x"
+expect "a bare force-with-lease push on a protected branch is denied" DENY "$MAIN" "git push --force-with-lease" "protected branch main"
+expect "merging a pull request is the owner's, never the agent's" DENY "$FEAT" "gh pr merge 12 --squash" "merged by people"
 
 echo "== standing on a feature branch"
 expect "feature: push origin HEAD is allowed"                 ALLOW "$FEAT" "git push origin HEAD"
@@ -145,6 +175,13 @@ expect "remote.<name>.mirror makes a bare push a mirror push"  DENY  "$MIRROR" "
 expect "remote.<name>.mirror applies when the remote is named" DENY  "$MIRROR" "git push origin HEAD" "mirror"
 expect "-c remote.<name>.mirror=true is applied"              DENY  "$FEAT" "git -c remote.origin.mirror=true push origin HEAD" "mirror"
 expect "a mirror setting on another remote does not matter"   ALLOW "$MIRROR2" "git push origin HEAD"
+expect "mirror=2 is true for git, so it is a mirror remote"   DENY  "$MIRRORN" "git push" "mirror"
+expect "an empty mirror value is false"                       ALLOW "$MIRRORE" "git push origin HEAD"
+expect "a mirror value git rejects is not waved through"      DENY  "$MIRRORB" "git push origin HEAD" "not a valid boolean"
+expect "the last mirror value in the files wins (false)"      ALLOW "$MIRRORL" "git push origin HEAD"
+expect "a -c override after the files wins (false)"           ALLOW "$MIRROR" "git -c remote.origin.mirror=false push origin HEAD"
+expect "a -c override with an integer is true"                DENY  "$FEAT" "git -c remote.origin.mirror=3 push origin HEAD" "mirror"
+expect "a later -c override beats an earlier one"             ALLOW "$FEAT" "git -c remote.origin.mirror=true -c remote.origin.mirror=false push origin HEAD"
 expect "an unresolved repository may hide an alias for push"  DENY  "$FEAT" 'cd "$REPO"; git publish' "may be an alias"
 expect "detached HEAD: push origin HEAD is left to git"       ALLOW "$DET" "git push origin HEAD"
 expect "detached HEAD: HEAD:main is still denied"             DENY  "$DET" "git push origin HEAD:main" "protected branch main"
@@ -157,6 +194,9 @@ expect "--dry-run after --no-dry-run counts"                  ALLOW "$MAIN" "git
 expect "the matching refspec ':' is denied"                   DENY  "$FEAT" "git push origin :" "matching refspec"
 expect "the forced matching refspec '+:' is denied"           DENY  "$FEAT" "git push origin +:" "matching refspec"
 expect "deleting a remote branch by refspec is denied"        DENY  "$FEAT" "git push origin :feature/old" "deleting"
+expect "--dry-run --all is still denied: the outer hook refuses bulk modes even as a dry run" DENY "$FEAT" "git push --dry-run --all origin" "--all"
+expect "--all --dry-run is denied too (either order)"         DENY  "$FEAT" "git push --all --dry-run origin" "--all"
+expect "--mirror --dry-run is denied too"                     DENY  "$FEAT" "git push --mirror --dry-run origin" "mirror"
 expect "--all is denied on a feature branch"                  DENY  "$FEAT" "git push --all origin"
 expect "--mirror is denied on a feature branch"               DENY  "$FEAT" "git push --mirror origin"
 expect "--prune is denied"                                    DENY  "$FEAT" "git push --prune origin HEAD" "deletes"
@@ -194,7 +234,7 @@ expect "other branches in that clone are fine"                ALLOW "$LOCAL" "gi
 
 echo "== a broken checker fails closed and says why"
 mkdir -p "$tmp/broken/hooks" "$tmp/broken/scripts"
-cp "$here/../hooks/guard-git.sh" "$tmp/broken/hooks/"; cp "$here/../scripts/find-python.sh" "$tmp/broken/scripts/"
+cp "$HOOKDIR/guard-git.sh" "$tmp/broken/hooks/"; cp "$HOOKDIR/../scripts/find-python.sh" "$tmp/broken/scripts/"
 printf 'import sys\nsys.stderr.write("boom: cannot open the file\\n")\nsys.exit(2)\n' > "$tmp/broken/hooks/guard-push.py"
 out=$(json "$FEAT" "git push origin HEAD" | "$BASH" "$tmp/broken/hooks/guard-git.sh")
 check "a crashing checker is a deny" "$(printf '%s' "$out" | grep -c '"permissionDecision":"deny"')" "1"
