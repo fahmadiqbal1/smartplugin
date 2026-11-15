@@ -15,6 +15,8 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT                  # $tmp is for bash 
 ntmp=$(P "$tmp")
 : > "$tmp/gitconfig"
 export GIT_CONFIG_GLOBAL="$ntmp/gitconfig" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+# A caller's repository-location variables would make `git -C <fixture>` act on the caller's repository instead.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR GIT_NAMESPACE GIT_CEILING_DIRECTORIES GIT_PREFIX
 
 mkrepo() {   # name branch -> prints the repository's native path. MSYS_NO_PATHCONV is set, so git.exe must be given native paths.
   local d="$ntmp/$1"; git init -q "$d"
@@ -32,6 +34,8 @@ git -C "$UP" config branch.feature/u.remote origin; git -C "$UP" config branch.f
 git -C "$UP" config push.default upstream
 CFG=$(mkrepo cfg-repo feature/c)          # a configured push refspec that targets main
 git -C "$CFG" config remote.origin.push HEAD:refs/heads/main
+MAPPED=$(mkrepo mapped-repo feature/q)    # remote.origin.push maps this branch to a protected one (git applies it to source-only refspecs too)
+git -C "$MAPPED" config remote.origin.push refs/heads/feature/q:refs/heads/dev
 MATCH=$(mkrepo match-repo feature/m); git -C "$MATCH" config push.default matching
 LOCAL=$(mkrepo local-repo feature/l)      # private-history is a local-only branch here
 git -C "$LOCAL" branch private-history; git -C "$LOCAL" config --add pipeline.localonly private-history
@@ -103,7 +107,14 @@ expect "from feature, --git-dir=<main repo> is denied"        DENY  "$FEAT" "git
 expect "from feature, GIT_DIR=<main repo> is denied"          DENY  "$FEAT" "GIT_DIR=\"$MAIN/.git\" git push origin HEAD" "protected branch main"
 expect "from feature, bash -c with cd <main repo> is denied"  DENY  "$FEAT" "bash -c 'cd \"$MAIN\" && git push origin HEAD'" "protected branch main"
 expect "cd to a variable, then a HEAD push, is denied"        DENY  "$FEAT" 'cd "$TARGET" && git push origin HEAD' "cannot be determined"
-expect "cd to a variable, then an explicit feature push, is allowed" ALLOW "$FEAT" 'cd "$TARGET" && git push origin feature/z'
+expect "cd to a variable, then even an explicit feature push, is denied (its local-only list is unknown)" DENY "$FEAT" 'cd "$TARGET" && git push origin feature/z' "cannot be determined"
+expect "cd to a variable, then -C <feature repo>, is allowed again" ALLOW "$MAIN" "cd \"\$TARGET\" && git -C \"$FEAT\" push origin HEAD"
+expect "a pipeline runs cd in a subshell: its directory does not apply later" DENY "$MAIN" "cd \"$FEAT\" | cat; git push origin HEAD" "protected branch main"
+expect "a background cd does not apply later either"          DENY  "$MAIN" "cd \"$FEAT\" & git push origin HEAD" "protected branch main"
+expect "the right side of a pipe is a subshell too"           DENY  "$MAIN" "true | cd \"$FEAT\"; git push origin HEAD" "protected branch main"
+expect "a plain cd does apply"                                ALLOW "$MAIN" "cd \"$FEAT\"; git push origin HEAD"
+expect "env GIT_DIR=<main repo> does not hide the repository" DENY  "$FEAT" "env GIT_DIR=\"$MAIN/.git\" git push origin HEAD" "protected branch main"
+expect "GIT_CONFIG_* variables inject settings: denied"       DENY  "$FEAT" "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.push GIT_CONFIG_VALUE_0=HEAD:refs/heads/dev git push origin" "GIT_CONFIG"
 expect "cd to a variable, then an absolute -C resolves again" DENY  "$FEAT" "cd \"\$TARGET\" && git -C \"$MAIN\" push origin HEAD" "protected branch main"
 expect "not a repository: git itself will refuse, so allow"   ALLOW "$NOREPO" "git push origin HEAD"
 
@@ -115,9 +126,42 @@ expect "a configured push refspec to main is denied"          DENY  "$CFG" "git 
 expect "push.default=matching is denied"                      DENY  "$MATCH" "git push origin" "matching"
 expect "an alias for push on main is denied"                  DENY  "$ALIAS" "git p origin HEAD" "protected branch main"
 expect "an alias for push on a feature branch is allowed"     ALLOW "$ALIASF" "git p origin HEAD"
-expect "-c alias=push is denied"                              DENY  "$FEAT" "git -c alias.q=push q origin HEAD" "alias"
+expect "-c alias=push on a protected branch is denied"        DENY  "$MAIN" "git -c alias.q=push q origin HEAD" "protected branch main"
+expect "-c alias=push on a feature branch is allowed"         ALLOW "$FEAT" "git -c alias.q=push q origin HEAD"
+expect "-c remote.origin.push=HEAD:<protected> is applied"    DENY  "$FEAT" "git -c remote.origin.push=HEAD:refs/heads/dev push origin" "protected branch dev"
+expect "an unrelated -c is harmless"                          ALLOW "$FEAT" "git -c core.pager=cat push origin HEAD"
+expect "--config-env is denied (settings from the environment)" DENY "$FEAT" "git --config-env=remote.origin.push=X push origin HEAD" "config-env"
+expect "a source-only refspec is mapped by remote.origin.push" DENY "$MAPPED" "git push origin refs/heads/feature/q" "protected branch dev"
+expect "any source-only refspec sees the configured mapping"  DENY  "$MAPPED" "git push origin feature/q" "protected branch dev"
+expect "a bare push uses the configured mapping"              DENY  "$MAPPED" "git push" "protected branch dev"
 expect "detached HEAD: push origin HEAD is left to git"       ALLOW "$DET" "git push origin HEAD"
 expect "detached HEAD: HEAD:main is still denied"             DENY  "$DET" "git push origin HEAD:main" "protected branch main"
+
+echo "== command text that hides or fakes a push, or a push option"
+expect "a comment cannot fake --dry-run"                      DENY  "$MAIN" "git push origin HEAD # --dry-run" "protected branch main"
+expect "a real --dry-run before a comment still counts"       ALLOW "$MAIN" "git push --dry-run origin HEAD # for real"
+expect "--no-dry-run cancels -n"                              DENY  "$MAIN" "git push -n --no-dry-run origin HEAD" "protected branch main"
+expect "--dry-run after --no-dry-run counts"                  ALLOW "$MAIN" "git push --no-dry-run --dry-run origin HEAD"
+expect "the matching refspec ':' is denied"                   DENY  "$FEAT" "git push origin :" "matching refspec"
+expect "the forced matching refspec '+:' is denied"           DENY  "$FEAT" "git push origin +:" "matching refspec"
+expect "deleting a remote branch by refspec is denied"        DENY  "$FEAT" "git push origin :feature/old" "deleting"
+expect "--all is denied on a feature branch"                  DENY  "$FEAT" "git push --all origin"
+expect "--mirror is denied on a feature branch"               DENY  "$FEAT" "git push --mirror origin"
+expect "--prune is denied"                                    DENY  "$FEAT" "git push --prune origin HEAD" "deletes"
+expect "a substitution inside double quotes runs the push"    DENY  "$MAIN" 'echo "$(git push origin HEAD)"' "protected branch main"
+expect "a substitution inside single quotes is only text"     ALLOW "$MAIN" "echo '\$(git push origin HEAD)'"
+expect "a backtick substitution runs the push"                DENY  "$MAIN" "echo \`git push origin HEAD\`" "protected branch main"
+expect "an unquoted heredoc runs a substitution in its body"  DENY  "$MAIN" $'cat <<EOF\n$(git push origin HEAD)\nEOF' "protected branch main"
+expect "a quoted heredoc body is only text"                   ALLOW "$MAIN" $'cat <<\'EOF\'\n$(git push origin HEAD)\nEOF'
+expect "a PowerShell backtick continuation joins the refspec" ALLOW "$MAIN" $'git push origin `\nfeature/topic'
+
+echo "== earlier commands on the same line that change what a push means"
+expect "git switch before a HEAD push: the branch is not known" DENY "$LOCAL" "git switch private-history && git push origin HEAD" "current branch"
+expect "git checkout -b before a HEAD push is denied"         DENY  "$FEAT" "git checkout -b feature/new && git push -u origin HEAD" "current branch"
+expect "...but naming the branch is fine"                     ALLOW "$FEAT" "git checkout -b feature/new && git push -u origin feature/new"
+expect "a subshell's git switch still changes the repository" DENY  "$FEAT" "(git switch other); git push origin HEAD" "current branch"
+expect "git config before a push may change its settings"     DENY  "$FEAT" "git config remote.origin.push HEAD:refs/heads/dev && git push origin feature/x" "push settings"
+expect "a push on its own line after git switch is judged on its own" ALLOW "$FEAT" "git push origin HEAD"
 
 echo "== local-only branches (pipeline.localonly)"
 expect "a local-only branch is never pushed by name"          DENY  "$LOCAL" "git push origin private-history" "local-only"
