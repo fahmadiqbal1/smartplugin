@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+"""guard-push.py - works out where a `git push` would send commits, for guard-git.sh.
+
+Input : the PreToolUse hook JSON on stdin (uses tool_input.command and cwd).
+Output: nothing and exit 0 = allow; a plain reason on stdout and exit 0 = deny.
+        Any other outcome (crash, exit 1) is treated by the caller as a deny: the check fails closed.
+Env   : GUARD_PROTECTED = space-separated branch names nobody pushes to directly (default "main dev").
+
+Why this is a program and not a regular expression: whether `git push origin HEAD` is safe depends on which
+branch HEAD is, in which repository. That repository may be named by `git -C <dir>`, `--git-dir`, `GIT_DIR=`,
+a `cd <dir> &&` earlier in the command, or `bash -c '...'`. Read-only git commands are run to resolve it.
+It only reads command text and repository settings; it never pushes.
+
+Repository setting `pipeline.localonly` (multi-valued) lists branches that must never be pushed from that clone,
+for example `git config --add pipeline.localonly my-private-branch`.
+"""
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+
+PROTECTED = os.environ.get("GUARD_PROTECTED", "main dev").split()
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+WRAPPERS = {"sudo", "env", "command", "exec", "time", "nohup", "builtin", "xargs", "nice",
+            "if", "while", "until", "then", "do", "else", "elif", "!", "{", "}"}
+GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix",
+                  "--config-env", "--attr-source"}
+PUSH_VALUE_OPTS = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
+PUNCT = set("();<>|&")
+# git does not let an alias shadow these, so there is no alias to look up for them
+BUILTINS = {"add", "bisect", "blame", "branch", "checkout", "cherry-pick", "clean", "clone", "commit", "config",
+            "describe", "diff", "fetch", "grep", "init", "log", "ls-files", "ls-remote", "merge", "mv", "pull",
+            "rebase", "reflog", "remote", "reset", "restore", "rev-list", "rev-parse", "revert", "rm", "show",
+            "stash", "status", "submodule", "switch", "tag", "worktree"}
+
+
+class Deny(Exception):
+    pass
+
+
+class Unknown(Exception):
+    """The repository or branch a push refers to cannot be determined from the command text."""
+
+
+def strip_heredocs(cmd):
+    """Drop heredoc bodies (they are text for a program, not commands) and keep the command lines."""
+    start = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+    kept, pending = [], []
+    for line in cmd.split("\n"):
+        if pending:
+            if line.strip() == pending[0]:
+                pending.pop(0)
+            continue
+        kept.append(line)
+        pending.extend(m.group(2) for m in start.finditer(line))
+    return "\n".join(kept)
+
+
+def tokenize(cmd):
+    cmd = cmd.replace("`", " ; ").replace("\n", " ; ")
+    lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    lex.commenters = ""
+    return list(lex)
+
+
+def segments(tokens):
+    """Yield (separator_before, words) for each simple command; keeps '(' and ')' so cd can be scoped."""
+    words, i = [], 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok and set(tok) <= PUNCT:
+            if "<" in tok or ">" in tok:            # a redirection: skip its target (and a file-descriptor digit before it)
+                if words and words[-1].isdigit():
+                    words.pop()
+                i += 2
+                continue
+            if words:
+                yield None, words
+                words = []
+            for ch in tok:                           # a token such as ");" holds a paren and a separator
+                if ch in "()":
+                    yield ch, []
+        else:
+            words.append(tok)
+        i += 1
+    if words:
+        yield None, words
+
+
+def run_git(base, *args):
+    try:
+        return subprocess.run(base + list(args), capture_output=True, text=True, timeout=10)
+    except Exception:
+        return None
+
+
+def cfg_all(base, key):
+    r = run_git(base, "config", "--get-all", key)
+    return [v for v in r.stdout.split("\n") if v] if r and r.returncode == 0 else []
+
+
+def cfg(base, key):
+    vals = cfg_all(base, key)
+    return vals[-1] if vals else None
+
+
+def short(ref):
+    for prefix in ("refs/heads/", "heads/"):
+        if ref.startswith(prefix):
+            return ref[len(prefix):]
+    return ref
+
+
+def current_branch(base, unknown_dir):
+    """Branch name HEAD points to in the target repository; None when detached or not a repository."""
+    if unknown_dir:
+        raise Unknown("the repository this push runs in cannot be determined from the command")
+    r = run_git(base, "symbolic-ref", "-q", "--short", "HEAD")
+    return r.stdout.strip() if r and r.returncode == 0 and r.stdout.strip() else None
+
+
+class Ctx:
+    def __init__(self, cwd):
+        self.cwd = cwd
+        self.unknown = cwd is None
+
+    def copy(self):
+        c = Ctx(self.cwd)
+        c.unknown = self.unknown
+        return c
+
+
+def resolve_dir(base_dir, path, base_unknown):
+    """Directory a cd or -C leads to; None when it cannot be known from the text (variables, `cd -`)."""
+    if path is None or re.search(r"[$`]", path) or path == "-":
+        return None
+    path = os.path.expanduser(path)
+    if os.path.isabs(path):
+        return path
+    return None if base_unknown or base_dir is None else os.path.join(base_dir, path)
+
+
+def check_spec(spec, base, unknown, local_only, where):
+    """One refspec from the command line or from remote.<name>.push."""
+    spec = spec.lstrip("+")
+    if re.search(r"[$`*?\[]", spec):
+        raise Deny("the refspec %r has a variable or wildcard, so where it pushes cannot be checked." % spec)
+    src, colon, dst = spec.partition(":")
+    head = None
+    if "HEAD" in (src, dst) or "@" in (src, dst):
+        head = current_branch(base, unknown) or ""      # "" = detached or not a repository
+    if src in ("HEAD", "@"):
+        src = head
+    if not colon or dst == "":
+        dst = src
+    elif dst in ("HEAD", "@"):
+        dst = head
+    for name in (short(src or ""), short(dst or "")):
+        if name and name in local_only:
+            raise Deny("branch %s is marked local-only (git config pipeline.localonly) and is never pushed." % name)
+    if short(dst or "") in PROTECTED:
+        raise Deny("direct push to protected branch %s%s. Changes reach it through a pull request."
+                   % (short(dst), where))
+
+
+def check_git_push(args, ctx, env_gitdir):
+    """args = words after `git`."""
+    directory, gitdir, i = ctx.cwd, env_gitdir, 0
+    unknown = ctx.unknown
+    sub = None
+    while i < len(args):
+        a = args[i]
+        if a.startswith("-"):
+            name, eq, val = a.partition("=")
+            if name in GIT_VALUE_OPTS:
+                if not eq:
+                    i += 1
+                    val = args[i] if i < len(args) else ""
+                if name == "-C":
+                    new = resolve_dir(directory, val, unknown)
+                    unknown = new is None            # an absolute -C path is known even after cd "$VAR"
+                    directory = new
+                elif name == "--git-dir":
+                    gitdir = val
+                elif name == "-c" and re.match(r"alias\.[^=]*=.*\bpush\b", val):
+                    raise Deny("a git alias for push hides the real command, so the destination cannot be checked.")
+            i += 1
+            continue
+        sub = a
+        i += 1
+        break
+    rest = args[i:]
+    base = ["git"] + (["-C", directory] if directory and not unknown else []) + (["--git-dir=" + gitdir] if gitdir else [])
+    if sub is None:
+        return
+    if sub != "push":
+        alias = None if unknown or sub in BUILTINS else cfg(base, "alias." + sub)
+        if alias is None or not re.search(r"\bpush\b", alias):
+            return
+        if alias.startswith("!") or alias.split()[:1] != ["push"]:
+            raise Deny("the git alias %s runs push indirectly, so the destination cannot be checked." % sub)
+        rest = shlex.split(alias)[1:] + rest
+
+    positional, dry, j = [], False, 0
+    while j < len(rest):
+        a = rest[j]
+        if a == "--":
+            positional += rest[j + 1:]
+            break
+        if a.startswith("--"):
+            name = a.partition("=")[0]
+            if name == "--dry-run":
+                dry = True
+            elif name in PUSH_VALUE_OPTS and "=" not in a:
+                j += 1
+        elif a.startswith("-") and len(a) > 1:
+            for k, ch in enumerate(a[1:]):
+                if ch == "n":
+                    dry = True
+                elif ch == "o":
+                    if k == len(a) - 2:
+                        j += 1
+                    break
+        else:
+            positional.append(a)
+        j += 1
+    if dry:
+        return
+    refspecs = positional[1:]
+    local_only = set() if unknown else set(cfg_all(base, "pipeline.localonly"))
+    where = "" if unknown or not directory else " (repository %s)" % directory
+
+    if refspecs:
+        for spec in refspecs:
+            check_spec(spec, base, unknown, local_only, where)
+        return
+    # No refspec on the command line: git uses the push refspecs set in the configuration, then the current branch.
+    if not unknown:
+        key = r"^remote\..*\.push$" if not positional else "^remote\\.%s\\.push$" % re.escape(positional[0])
+        r = run_git(base, "config", "--get-regexp", key)
+        if r and r.returncode == 0:
+            for line in r.stdout.split("\n"):
+                if " " in line:
+                    check_spec(line.split(" ", 1)[1], base, unknown, local_only, where)
+    cur = current_branch(base, unknown)
+    if cur is None:
+        return
+    if cur in local_only:
+        raise Deny("branch %s is marked local-only (git config pipeline.localonly) and is never pushed." % cur)
+    if cur in PROTECTED:
+        raise Deny("you are on protected branch %s%s and this push names no other branch." % (cur, where))
+    push_default = cfg(base, "push.default") or "simple"
+    if push_default == "matching":
+        raise Deny("push.default=matching pushes every branch that exists on both sides, including protected ones.")
+    if push_default in ("upstream", "tracking"):
+        merge = cfg(base, "branch.%s.merge" % cur)
+        if merge and short(merge) in PROTECTED:
+            raise Deny("branch %s tracks protected branch %s and push.default=%s would push there."
+                       % (cur, short(merge), push_default))
+
+
+def analyse(cmd, ctx, depth=0):
+    if depth > 3:
+        raise Deny("commands are nested too deeply to check.")
+    stack = []
+    for sep, words in segments(tokenize(strip_heredocs(cmd))):
+        if sep == "(":
+            stack.append(ctx.copy())
+            continue
+        if sep == ")":
+            if stack:
+                ctx = stack.pop()
+            continue
+        env_gitdir = None
+        while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+            if words[0].startswith("GIT_DIR="):
+                env_gitdir = words[0][8:]
+            words = words[1:]
+        while words and (os.path.basename(words[0]).lower().replace(".exe", "") in WRAPPERS or
+                         (words[0].startswith("-") and len(words) > 1)):
+            words = words[1:]
+            while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+                words = words[1:]
+        if not words:
+            continue
+        prog = os.path.basename(words[0]).lower()
+        prog = prog[:-4] if prog.endswith(".exe") else prog
+        if prog in ("cd", "pushd", "set-location", "sl"):
+            target = words[1] if len(words) > 1 else os.path.expanduser("~")
+            new = resolve_dir(ctx.cwd, target, ctx.unknown)
+            ctx.unknown = new is None
+            ctx.cwd = new if new else ctx.cwd
+        elif prog in SHELLS:
+            for k, w in enumerate(words[1:], 1):
+                if re.match(r"^-[A-Za-z]*c[A-Za-z]*$", w) and k + 1 < len(words):
+                    analyse(words[k + 1], ctx.copy(), depth + 1)
+                    break
+        elif prog == "eval":
+            analyse(" ".join(words[1:]), ctx.copy(), depth + 1)
+        elif prog == "git":
+            check_git_push(words[1:], ctx, env_gitdir)
+
+
+def main():
+    data = json.loads(sys.stdin.buffer.read())
+    cmd = data["tool_input"]["command"]
+    cmd = cmd.replace("\\\r\n", " ").replace("\\\n", " ")
+    cwd = data.get("cwd") or os.getcwd()
+    try:
+        analyse(cmd, Ctx(cwd))
+    except Deny as e:
+        print(str(e))
+    except Unknown as e:
+        print("%s. Name the branch explicitly, or run `git -C <dir> push <remote> <branch>`." % e)
+    except ValueError:
+        if re.search(r"\bgit\b[\s\S]*\bpush\b", cmd):
+            print("this command mentions git push but its quoting could not be parsed, so the destination cannot be checked.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        sys.exit(1)

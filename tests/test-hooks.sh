@@ -2,10 +2,12 @@
 # test-hooks.sh - runs the guard table test, then checks log-agent.sh writes its line.
 export MSYS_NO_PATHCONV=1
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-PY=python; command -v python >/dev/null 2>&1 || PY=python3
+. "$ROOT/scripts/find-python.sh"
+find_python || { echo "$PYTHON_MISSING_MSG"; exit 69; }
 fail=0
 
 bash "$ROOT/hooks/guard-git-test.sh" --strict || fail=1
+bash "$ROOT/tests/test-guard-repos.sh" || fail=1
 
 # log-agent.sh: HOME pointed at a temp folder
 TMPHOME=$(mktemp -d)

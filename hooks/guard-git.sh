@@ -12,11 +12,11 @@ deny() {   # $1 = plain reason (no double quotes)
 }
 
 # --- read the command from the hook JSON (python; standalone jq is not installed). Fail closed. ---
-PY=""
-for p in python python3 py; do command -v "$p" >/dev/null 2>&1 && { PY=$p; break; }; done
-[ -n "$PY" ] || deny "no python found to read the hook input, so nothing can be checked."
+src="${BASH_SOURCE[0]}"; case "$src" in */*) here="${src%/*}" ;; *) here="." ;; esac
+. "$here/../scripts/find-python.sh" 2>/dev/null
+find_python 2>/dev/null || deny "no Python 3.9 or newer found to read the hook input, so nothing can be checked."
 input=$(cat)
-raw=$(printf '%s' "$input" | "$PY" -c '
+raw=$(printf '%s' "$input" | "${PYTHON[@]}" -c '
 import sys, json
 c = json.loads(sys.stdin.buffer.read())["tool_input"]["command"]
 assert isinstance(c, str)
@@ -54,13 +54,19 @@ if has 'git[^|;&]*[[:space:]]push'; then
   # 8. Deleting a remote branch: --delete, -d, or a :branch refspec.
   has 'git[^|;&]*[[:space:]]push[^|;&]*([[:space:]]--delete|[[:space:]]-d([[:space:]]|$)|[[:space:]]:[A-Za-z0-9._/-])' \
     && deny "deleting a remote branch is not allowed."
-  # 7b. Bare push while standing on a protected branch.
-  current=$(git branch --show-current 2>/dev/null)
-  for p in $PROTECTED; do
-    if [ "$current" = "$p" ] && ! has 'git[^|;&]*[[:space:]]push[^|;&]*[[:space:]]origin[[:space:]]+[^[:space:]"-]'; then
-      deny "you are on protected branch $p and this push has no explicit feature branch."
-    fi
-  done
+fi
+
+# 7b. Where does this push really go? Resolved by guard-push.py from the target repository (git -C, cd, GIT_DIR, bash -c),
+#     so `git push origin HEAD`, a bare `git push` and a push from another folder are judged on the branch they would update.
+#     Any git command is sent to it, because an alias (git p) can hide the word push.
+if has '(^|[^[:alnum:]_-])git([^[:alnum:]_-]|$)|(^|[^[:alnum:]_-])push([^[:alnum:]_-]|$)'; then
+  [ -f "$here/guard-push.py" ] || deny "guard-push.py is missing, so where a push goes cannot be checked."
+  verdict=$(printf '%s' "$input" | GUARD_PROTECTED="$PROTECTED" "${PYTHON[@]}" "$here/guard-push.py" 2>/dev/null) \
+    || deny "the push check failed to run (failing closed)."
+  if [ -n "$verdict" ]; then
+    verdict=$(printf '%s' "$verdict" | tr '"\\\n' "'/ ")   # the reason goes into JSON: no quotes, backslashes or newlines
+    deny "$verdict"
+  fi
 fi
 
 # 9. Secret files named in any shell command. Example files are allowed, so drop *.example* words first.

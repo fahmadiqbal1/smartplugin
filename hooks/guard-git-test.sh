@@ -12,7 +12,8 @@ done
 [ -n "$HOOK" ] || HOOK="$(cd "$(dirname "$0")" && pwd)/guard-git.sh"
 [ -f "$HOOK" ] || { echo "hook not found: $HOOK"; exit 2; }
 
-PY=python; command -v python >/dev/null 2>&1 || PY=python3
+. "$(cd "$(dirname "$0")" && pwd)/../scripts/find-python.sh"
+find_python || { echo "$PYTHON_MISSING_MSG"; exit 69; }
 WORK=$(mktemp -d)   # run from a folder that is not a Git repository, so results do not depend on a branch
 cd "$WORK" || exit 2
 
@@ -21,7 +22,7 @@ cd "$WORK" || exit 2
 read -r -d '' CASES <<'TABLE'
 Bash ## ALLOW ## git status
 Bash ## ALLOW ## git push origin feature/x
-Bash ## ALLOW ## git push -u origin fix/pak-190-retry
+Bash ## ALLOW ## git push -u origin fix/proj-190-retry
 Bash ## ALLOW ## git push origin HEAD
 Bash ## ALLOW ## git pull --ff-only
 Bash ## ALLOW ## python -m pytest
@@ -163,14 +164,14 @@ for entry in "${entries[@]}"; do
   if [ "$tool" = "RAW" ]; then
     payload=$cmd
   else
-    payload=$(TOOL="$tool" CMD="$cmd" $PY -c 'import json,os; print(json.dumps({"tool_name":os.environ["TOOL"],"tool_input":{"command":os.environ["CMD"]}}))')
+    payload=$(TOOL="$tool" CMD="$cmd" "${PYTHON[@]}" -c 'import json,os; print(json.dumps({"tool_name":os.environ["TOOL"],"tool_input":{"command":os.environ["CMD"]}}))')
   fi
   out=$(printf '%s' "$payload" | bash "$HOOK" 2>/dev/null); code=$?
   actual=ALLOW; form=ok
   if [ "$code" -eq 2 ]; then actual=BLOCK; form=exit2
   elif printf '%s' "$out" | grep -q '"permissionDecision": *"deny"'; then
     actual=BLOCK
-    printf '%s' "$out" | $PY -c 'import sys,json; d=json.load(sys.stdin)["hookSpecificOutput"]; assert d["hookEventName"]=="PreToolUse" and d["permissionDecisionReason"]' 2>/dev/null || form=badjson
+    printf '%s' "$out" | "${PYTHON[@]}" -c 'import sys,json; d=json.load(sys.stdin)["hookSpecificOutput"]; assert d["hookEventName"]=="PreToolUse" and d["permissionDecisionReason"]' 2>/dev/null || form=badjson
     [ "$code" -eq 0 ] || form=badexit
   fi
   total=$((total+1))

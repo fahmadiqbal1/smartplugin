@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+# test-guard-repos.sh - tests guard-git.sh against REAL temporary repositories, because whether a push is safe
+# depends on the branch it would update, in the repository it runs in.
+# The commands below are only fed to the hook as JSON; nothing is pushed and nothing is executed.
+# Also runs the hook with a PATH that holds only python3 (or only python, or no Python) to prove interpreter selection.
+export MSYS_NO_PATHCONV=1
+set -u
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HOOK="$here/../hooks/guard-git.sh"
+. "$here/../scripts/find-python.sh"
+find_python || { echo "$PYTHON_MISSING_MSG"; exit 69; }
+
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+: > "$tmp/gitconfig"
+export GIT_CONFIG_GLOBAL="$tmp/gitconfig" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+P() { cygpath -m "$1" 2>/dev/null || printf '%s' "$1"; }
+
+mkrepo() {   # name branch
+  local d="$tmp/$1"; git init -q "$d"
+  git -C "$d" symbolic-ref HEAD "refs/heads/$2"
+  git -C "$d" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m init
+  P "$d"
+}
+MAIN=$(mkrepo main-repo main)
+FEAT=$(mkrepo feat-repo feature/x)
+DEV=$(mkrepo dev-repo dev)
+TRACK=$(mkrepo track-repo feature/t)      # feature branch that tracks origin/main, default push.default
+git -C "$TRACK" config branch.feature/t.remote origin; git -C "$TRACK" config branch.feature/t.merge refs/heads/main
+UP=$(mkrepo up-repo feature/u)            # same, but push.default=upstream would push to main
+git -C "$UP" config branch.feature/u.remote origin; git -C "$UP" config branch.feature/u.merge refs/heads/main
+git -C "$UP" config push.default upstream
+CFG=$(mkrepo cfg-repo feature/c)          # a configured push refspec that targets main
+git -C "$CFG" config remote.origin.push HEAD:refs/heads/main
+MATCH=$(mkrepo match-repo feature/m); git -C "$MATCH" config push.default matching
+LOCAL=$(mkrepo local-repo feature/l)      # private-history is a local-only branch here
+git -C "$LOCAL" branch private-history; git -C "$LOCAL" config --add pipeline.localonly private-history
+LOCALON=$(mkrepo localon-repo private-history); git -C "$LOCALON" config --add pipeline.localonly private-history
+ALIAS=$(mkrepo alias-repo main); git -C "$ALIAS" config alias.p push
+ALIASF=$(mkrepo aliasf-repo feature/a); git -C "$ALIASF" config alias.p push
+DET=$(mkrepo det-repo feature/d); git -C "$DET" checkout -q --detach
+NOREPO=$(P "$(mktemp -d "$tmp/norepo.XXXXXX")")
+
+fail=0
+check() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1"; echo "  expected: $3"; echo "  actual:   $2"; fail=1; fi; }
+
+json() { "${PYTHON[@]}" -c 'import sys,json; print(json.dumps({"tool_name":"Bash","cwd":sys.argv[1],"tool_input":{"command":sys.argv[2]}}))' "$1" "$2" 2>/dev/null; }
+verdict() {   # cwd command [PATH override]  -> ALLOW | DENY: <reason>
+  local out
+  out=$(json "$1" "$2" | { if [ -n "${3:-}" ]; then PATH="$3" "$BASH" "$HOOK"; else "$BASH" "$HOOK"; fi; })
+  if [ -z "$out" ]; then echo ALLOW; elif printf '%s' "$out" | grep -q '"permissionDecision":"deny"'; then
+    echo "DENY: $(printf '%s' "$out" | sed -E 's/.*BLOCKED by guard-git.sh: //; s/ Stop and ask the user.*//')"
+  else echo "UNEXPECTED: $out"; fi
+}
+expect() {    # label ALLOW|DENY cwd command [reason-must-contain]
+  local v; v=$(verdict "$3" "$4")
+  case "$2" in
+    ALLOW) check "$1" "$v" "ALLOW" ;;
+    DENY)  if [ "${v%%:*}" = "DENY" ] && { [ -z "${5:-}" ] || printf '%s' "$v" | grep -qF -- "$5"; }; then echo "PASS $1"
+           else echo "FAIL $1"; echo "  expected: DENY${5:+ containing: $5}"; echo "  actual:   $v"; fail=1; fi ;;
+  esac
+}
+
+echo "== standing on a protected branch"
+expect "main: push origin HEAD is denied (the HEAD bypass)"   DENY  "$MAIN" "git push origin HEAD" "protected branch main"
+expect "main: push -u origin HEAD is denied"                  DENY  "$MAIN" "git push -u origin HEAD" "protected branch main"
+expect "main: bare git push is denied"                        DENY  "$MAIN" "git push" "protected branch main"
+expect "main: git push origin (no refspec) is denied"         DENY  "$MAIN" "git push origin" "protected branch main"
+expect "main: push origin @ is denied"                        DENY  "$MAIN" "git push origin @" "protected branch main"
+expect "dev: push origin HEAD is denied"                      DENY  "$DEV"  "git push origin HEAD" "protected branch dev"
+expect "main: push origin HEAD:refs/heads/main is denied"     DENY  "$MAIN" "git push origin HEAD:refs/heads/main"
+expect "main: --dry-run pushes nothing, so it is allowed"     ALLOW "$MAIN" "git push --dry-run origin HEAD"
+expect "main: git push -n is a dry run too"                   ALLOW "$MAIN" "git push -n origin HEAD"
+expect "main: an explicit feature branch is allowed"          ALLOW "$MAIN" "git push -u origin feature/y"
+expect "main: status is allowed"                              ALLOW "$MAIN" "git status"
+expect "main: a push in a pipe is still judged"               DENY  "$MAIN" "git push origin HEAD 2>&1 | tail -3" "protected branch main"
+expect "main: sudo does not hide the push"                    DENY  "$MAIN" "sudo git push origin HEAD"
+expect "main: bash -c does not hide the push"                 DENY  "$MAIN" "bash -c 'git push origin HEAD'"
+expect "main: eval does not hide the push"                    DENY  "$MAIN" "eval \"git push origin HEAD\""
+expect "main: a command substitution does not hide the push"  DENY  "$MAIN" "echo \$(git push origin HEAD)"
+expect "main: a push after another command is judged"         DENY  "$MAIN" "git fetch origin && git push -u origin HEAD"
+
+echo "== standing on a feature branch"
+expect "feature: push origin HEAD is allowed"                 ALLOW "$FEAT" "git push origin HEAD"
+expect "feature: push -u origin HEAD is allowed"              ALLOW "$FEAT" "git push -u origin HEAD"
+expect "feature: bare git push is allowed"                    ALLOW "$FEAT" "git push"
+expect "feature: HEAD:main is denied"                         DENY  "$FEAT" "git push origin HEAD:main"
+expect "feature: HEAD:refs/heads/dev is denied"               DENY  "$FEAT" "git push origin HEAD:refs/heads/dev"
+expect "feature: pushing the local main branch is denied"     DENY  "$FEAT" "git push origin main"
+expect "feature: a branch named like main-menu is allowed"    ALLOW "$FEAT" "git push origin feature/main-menu"
+expect "feature: a wildcard refspec is denied"                DENY  "$FEAT" "git push origin 'refs/heads/*:refs/heads/*'" "wildcard"
+expect "feature: a variable as the branch is denied"          DENY  "$FEAT" 'git push origin $BRANCH' "variable"
+expect "feature: heredoc text mentioning git push is not a push" ALLOW "$FEAT" $'git commit -F - <<\'EOF\'\nDon\'t forget that git push needs care\nEOF'
+expect "feature: an unbalanced quote around a push is denied" DENY  "$FEAT" "git push origin 'HEAD" "could not be parsed"
+
+echo "== the repository the command targets, not the hook's folder"
+expect "from feature, git -C <main repo> push origin HEAD is denied" DENY  "$FEAT" "git -C \"$MAIN\" push origin HEAD" "protected branch main"
+expect "from main, git -C <feature repo> push origin HEAD is allowed" ALLOW "$MAIN" "git -C \"$FEAT\" push origin HEAD"
+expect "from feature, cd <main repo> && push is denied"       DENY  "$FEAT" "cd \"$MAIN\" && git push origin HEAD" "protected branch main"
+expect "from main, cd <feature repo> && push is allowed"      ALLOW "$MAIN" "cd \"$FEAT\" && git push origin HEAD"
+expect "a subshell cd does not leak out of the subshell"      DENY  "$MAIN" "(cd \"$FEAT\"; true); git push origin HEAD" "protected branch main"
+expect "from feature, --git-dir=<main repo> is denied"        DENY  "$FEAT" "git --git-dir=\"$MAIN/.git\" push origin HEAD" "protected branch main"
+expect "from feature, GIT_DIR=<main repo> is denied"          DENY  "$FEAT" "GIT_DIR=\"$MAIN/.git\" git push origin HEAD" "protected branch main"
+expect "from feature, bash -c with cd <main repo> is denied"  DENY  "$FEAT" "bash -c 'cd \"$MAIN\" && git push origin HEAD'" "protected branch main"
+expect "cd to a variable, then a HEAD push, is denied"        DENY  "$FEAT" 'cd "$TARGET" && git push origin HEAD' "cannot be determined"
+expect "cd to a variable, then an explicit feature push, is allowed" ALLOW "$FEAT" 'cd "$TARGET" && git push origin feature/z'
+expect "cd to a variable, then an absolute -C resolves again" DENY  "$FEAT" "cd \"\$TARGET\" && git -C \"$MAIN\" push origin HEAD" "protected branch main"
+expect "not a repository: git itself will refuse, so allow"   ALLOW "$NOREPO" "git push origin HEAD"
+
+echo "== settings that change where a push goes"
+expect "a feature branch tracking main: bare push, default settings, allowed (git refuses it)" ALLOW "$TRACK" "git push"
+expect "a feature branch tracking main: push origin HEAD goes to the feature name" ALLOW "$TRACK" "git push origin HEAD"
+expect "push.default=upstream would push the tracking branch to main" DENY "$UP" "git push" "tracks protected branch main"
+expect "a configured push refspec to main is denied"          DENY  "$CFG" "git push" "protected branch main"
+expect "push.default=matching is denied"                      DENY  "$MATCH" "git push origin" "matching"
+expect "an alias for push on main is denied"                  DENY  "$ALIAS" "git p origin HEAD" "protected branch main"
+expect "an alias for push on a feature branch is allowed"     ALLOW "$ALIASF" "git p origin HEAD"
+expect "-c alias=push is denied"                              DENY  "$FEAT" "git -c alias.q=push q origin HEAD" "alias"
+expect "detached HEAD: push origin HEAD is left to git"       ALLOW "$DET" "git push origin HEAD"
+expect "detached HEAD: HEAD:main is still denied"             DENY  "$DET" "git push origin HEAD:main" "protected branch main"
+
+echo "== local-only branches (pipeline.localonly)"
+expect "a local-only branch is never pushed by name"          DENY  "$LOCAL" "git push origin private-history" "local-only"
+expect "a local-only branch is never pushed under another name" DENY "$LOCAL" "git push origin private-history:renamed" "local-only"
+expect "HEAD on a local-only branch is denied"                DENY  "$LOCALON" "git push origin HEAD" "local-only"
+expect "a bare push on a local-only branch is denied"         DENY  "$LOCALON" "git push" "local-only"
+expect "other branches in that clone are fine"                ALLOW "$LOCAL" "git push origin HEAD"
+
+echo "== interpreter selection (a PATH holding only what the hook needs)"
+mkbin() {     # dir python-name...   (wrappers for the tools the hook needs, plus the named Python commands)
+  local d="$1"; shift; mkdir -p "$d"
+  local t real
+  for t in sed grep tr cat git; do
+    real=$(command -v "$t") || continue
+    printf '#!/bin/sh\nexec "%s" "$@"\n' "$real" > "$d/$t"; chmod +x "$d/$t"
+  done
+  local name realpy="$(command -v "${PYTHON[0]}")"
+  for name in "$@"; do
+    printf '#!/bin/sh\nexec "%s" %s "$@"\n' "$realpy" "${PYTHON[*]:1}" > "$d/$name"; chmod +x "$d/$name"
+  done
+}
+mkbin "$tmp/bin-py3" python3
+mkbin "$tmp/bin-py" python
+mkbin "$tmp/bin-none"
+v=$(verdict "$FEAT" "git push origin HEAD" "$tmp/bin-py3");  check "only python3 on PATH: feature push allowed" "$v" "ALLOW"
+v=$(verdict "$MAIN" "git push origin HEAD" "$tmp/bin-py3");  check "only python3 on PATH: main push denied" "${v%%:*}" "DENY"
+v=$(verdict "$MAIN" "git push origin HEAD" "$tmp/bin-py");   check "only python on PATH: main push denied" "${v%%:*}" "DENY"
+v=$(verdict "$FEAT" "git push origin HEAD" "$tmp/bin-none"); check "no Python on PATH: fails closed" "${v%%:*}" "DENY"
+check "no Python on PATH: the reason says what is missing" "$(printf '%s' "$v" | grep -c 'no Python 3.9 or newer')" "1"
+
+[ $fail -eq 0 ] && echo "ALL GUARD REPO TESTS PASSED" || { echo "GUARD REPO TESTS FAILED"; exit 1; }
