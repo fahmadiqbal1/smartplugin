@@ -12,11 +12,8 @@ SETTINGS="${CLAUDE_SETTINGS_FILE:-$HOME/.claude/settings.json}"
 APPLY=0
 [ "${1:-}" = "--apply" ] && APPLY=1
 
-PY=""
-for c in python3 python py; do
-  if command -v "$c" >/dev/null 2>&1 && "$c" -c "import json" >/dev/null 2>&1; then PY="$c"; break; fi
-done
-if [ -z "$PY" ]; then echo "python is required" >&2; exit 1; fi
+. "$ROOT/scripts/find-python.sh"
+find_python || { echo "$PYTHON_MISSING_MSG" >&2; exit 1; }
 [ -f "$SNIPPET" ] || { echo "missing $SNIPPET" >&2; exit 1; }
 
 # The claude CLI on Windows wants a Windows path; show that form when cygpath is available.
@@ -34,7 +31,7 @@ trap 'rm -f "$MERGED"' EXIT
 
 # Native Windows Python cannot open /c/... paths, so convert them when cygpath exists.
 pp() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
-"$PY" - "$(pp "$SNIPPET")" "$(pp "$SETTINGS")" "$(pp "$MERGED")" <<'PYEOF'
+"${PYTHON[@]}" - "$(pp "$SNIPPET")" "$(pp "$SETTINGS")" "$(pp "$MERGED")" <<'PYEOF'
 import json, os, sys
 snippet_path, settings_path, out_path = sys.argv[1:4]
 with open(snippet_path, encoding="utf-8") as f:

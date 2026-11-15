@@ -6,9 +6,9 @@ export MSYS_NO_PATHCONV=1
 {
   dir="${HOME:-$USERPROFILE}/.fahmad-pipeline"
   mkdir -p "$dir"
-  PY=""
-  for p in python python3 py; do command -v "$p" >/dev/null 2>&1 && { PY=$p; break; }; done
-  cat | "$PY" -c '
+  src="${BASH_SOURCE[0]}"; case "$src" in */*) here="${src%/*}" ;; *) here="." ;; esac
+  . "$here/../scripts/find-python.sh" && find_python || exit 0   # no Python: skip the log line, never block
+  cat | "${PYTHON[@]}" -c '
 import sys, json, datetime
 try:
     d = json.loads(sys.stdin.buffer.read())

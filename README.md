@@ -1,6 +1,6 @@
 # fahmad-pipeline
 
-A Claude Code plugin that takes a Linear ticket to a pull request that is ready for the code owner. You type `/work PAK-123`; the plugin plans the ticket as goals, delivers each goal test first, records the evidence, and stops at every approval point. It lives in its own folder and adds nothing to the product repository.
+A Claude Code plugin that takes a Linear ticket to a pull request that is ready for the code owner. You type `/work PROJ-123`; the plugin plans the ticket as goals, delivers each goal test first, records the evidence, and stops at every approval point. It lives in its own folder and adds nothing to the product repository.
 
 It builds on Addy Osmani's `agent-skills` plugin, which must be installed. That plugin decides how engineering work is done (spec, tests, review); this one governs the ticket, branch and pull request process.
 
@@ -25,13 +25,13 @@ Each agent starts its report with `model: <ID>` so a substitution is visible.
    claude plugin marketplace add "<path to this folder>"
    claude plugin install fahmad-pipeline@fahmad-pipeline-local --scope user
    ```
-3. A plugin cannot ship permission rules, so `install.sh` shows the rules (ask for commit, push, rebase, merge, branch creation, worktrees, `gh pr` writes, Linear writes; deny `gh pr merge` and secret files) and `AWS_PROFILE=floci`. `bash install.sh --apply` merges them into `~/.claude/settings.json` after you type `yes`, keeping a timestamped backup. These rules apply to every repository on your machine; they only add prompts.
+3. A plugin cannot ship permission rules, so `install.sh` shows the rules (ask for commit, push, rebase, merge, branch creation, worktrees, `gh pr` writes, Linear writes; deny `gh pr merge` and secret files). `bash install.sh --apply` merges them into `~/.claude/settings.json` after you type `yes`, keeping a timestamped backup. These rules apply to every repository on your machine; they only add prompts.
 4. Restart Claude Code.
 
 ## First run
 
 ```
-/work PAK-123
+/work PROJ-123
 ```
 
 It checks the repository profile, your environment and its own model, reads the ticket, and says where it is starting and why. Optional: `claude --agent fahmad-pipeline:orchestrator` starts a session already on Opus (not yet verified that a plugin agent name is accepted there; otherwise use `/model opus`).
@@ -52,8 +52,6 @@ A guess is built on only when you approve it in writing.
 
 ## Lessons from the first run
 
-The first real run was ticket PAK-162.
-
 - A model usage limit (HTTP 429) counts as the planner failing. Since decision 16 the Opus planner is the default, and a failed Fable re-plan keeps the Opus plan, recorded with `ledger.py route ... --reason "usage limit"`.
 - The ticket's Status section and tick boxes drift while work goes on. `/work` now drafts a ticket refresh (stage 6c) at set points and writes it only on your yes.
 - The guard hook stays strict. When it blocks harmless script text, make the edit with the file edit tools, and avoid naming secret files in shell patterns.
@@ -66,3 +64,7 @@ The first real run was ticket PAK-162.
 - Mark a goal done on an agent's say-so: only the orchestrator, only on saved command output.
 - Build on a guess about the ticket that you have not approved.
 - Put files in the product repository.
+
+## The guard
+
+What the push guard covers, the command forms it supports, what it refuses when it cannot tell, and how to verify an installed copy are in [GUARD.md](GUARD.md). GitHub branch protection on `main` is the enforcement; the guard is a seatbelt.

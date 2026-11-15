@@ -44,4 +44,23 @@ out=$(bash "$script" "$sid"); rc=$?
 check "missing model exits 2" "$rc" "2"
 check "missing model message" "$(echo "$out" | grep '^ERROR:' | sed 's#in .*[/\]#in #')" "ERROR: no model field in agent-ccc333.jsonl"
 
+# Interpreter selection: the script must find python3 on its own, and say clearly when no Python 3 exists.
+# Each PATH below holds only wrapper scripts (never shell aliases), so the other names really are absent.
+. "$here/../scripts/find-python.sh"
+if ! find_python; then echo "FAIL no Python 3.9+ to run the interpreter tests with"; fail=1; else
+  realpy=$(command -v "${PYTHON[0]}")
+  mkbin() { mkdir -p "$1"; local n; for n in "${@:2}"; do printf '#!/bin/sh\nexec "%s" %s "$@"\n' "$realpy" "${PYTHON[*]:1}" > "$1/$n"; chmod +x "$1/$n"; done; }
+  mkbin "$tmp/bin-py3" python3; mkbin "$tmp/bin-py" python; mkbin "$tmp/bin-none"
+  rm -f "$proj/$sid/subagents/agent-ccc333.jsonl"          # back to the valid transcripts
+
+  out=$(PATH="$tmp/bin-py3" "$BASH" "$script" "$sid"); rc=$?
+  check "only python3 on PATH: exit 0" "$rc" "0"
+  check "only python3 on PATH: models line" "$(echo "$out" | tail -n 1)" "models: claude-haiku-5-5=2 claude-opus-5-5=2 claude-sonnet-5-5=2"
+  out=$(PATH="$tmp/bin-py" "$BASH" "$script" "$sid"); rc=$?
+  check "only python on PATH: exit 0" "$rc" "0"
+  out=$(PATH="$tmp/bin-none" "$BASH" "$script" "$sid" 2>&1); rc=$?
+  check "no Python on PATH: exit 69" "$rc" "69"
+  check "no Python on PATH: clear message" "$(echo "$out" | grep -c '^ERROR: Python 3.9 or newer is required')" "1"
+fi
+
 [ $fail -eq 0 ] && echo "ALL PASSED" || { echo "FAILURES"; exit 1; }

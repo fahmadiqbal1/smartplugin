@@ -11,8 +11,8 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "ledger.py"
-REPO = "airtable-backups"
-T = "PAK-123"
+REPO = "example-repo"
+T = "PROJ-123"
 PRW = ["--problem", "Retry fails", "--result", "Retry holds", "--why", "Nightly backups matter"]
 
 
@@ -65,7 +65,7 @@ class LedgerCase(unittest.TestCase):
         self.ok(*args)
 
     def approve_plan(self):
-        self.ok("plan-approved", REPO, T, "--version", "1", "--approved-by", "fiqbal")
+        self.ok("plan-approved", REPO, T, "--version", "1", "--approved-by", "alice")
 
     def to_verifying(self, gid="G1"):
         self.approve_plan()
@@ -105,7 +105,7 @@ class TestInit(LedgerCase):
         self.assertTrue((self.tmp / "home" / ".fahmad-pipeline" / "state" / REPO / T / "ledger.json").is_file())
 
     def test_unknown_ticket_refused(self):
-        self.refused("status", REPO, "PAK-999", contains="not initialised")
+        self.refused("status", REPO, "PROJ-999", contains="not initialised")
 
     def test_path_traversal_in_names_refused(self):
         self.refused("init", "..", T, "--outcome", "x")
@@ -147,9 +147,9 @@ class TestClarity(LedgerCase):
 class TestAssumeAndPlan(LedgerCase):
     def test_assume_records_text_approver_and_date(self):
         self.init()
-        self.ok("assume", REPO, T, "--text", "use 3 retries", "--approved-by", "fiqbal")
+        self.ok("assume", REPO, T, "--text", "use 3 retries", "--approved-by", "alice")
         a = self.data()["assumptions"][0]
-        self.assertEqual((a["text"], a["approved_by"]), ("use 3 retries", "fiqbal"))
+        self.assertEqual((a["text"], a["approved_by"]), ("use 3 retries", "alice"))
         self.assertRegex(a["date"], r"^\d{4}-\d{2}-\d{2}")
         self.assertIn("use 3 retries", (self.tdir / "ledger.md").read_text(encoding="utf-8"))
 
@@ -163,7 +163,7 @@ class TestAssumeAndPlan(LedgerCase):
         self.approve_plan()
         d = self.data()
         self.assertEqual(d["plan"]["version"], 1)
-        self.assertEqual(d["plan"]["approved_by"], "fiqbal")
+        self.assertEqual(d["plan"]["approved_by"], "alice")
 
 
 class TestAddGoal(LedgerCase):
@@ -313,12 +313,12 @@ class TestMoveTransitions(LedgerCase):
     def test_deferred_without_reason_refused(self):
         self.init()
         self.add_goal("G1")
-        self.refused("move", REPO, T, "G1", "DEFERRED", "--approved-by", "fiqbal", contains="reason")
+        self.refused("move", REPO, T, "G1", "DEFERRED", "--approved-by", "alice", contains="reason")
 
     def test_deferred_with_reason_and_approver(self):
         self.init()
         self.add_goal("G1")
-        self.ok("move", REPO, T, "G1", "DEFERRED", "--reason", "next sprint", "--approved-by", "fiqbal")
+        self.ok("move", REPO, T, "G1", "DEFERRED", "--reason", "next sprint", "--approved-by", "alice")
         self.assertEqual(self.goal_state("G1"), "DEFERRED")
 
     def test_invalid_state_name_refused(self):
@@ -483,11 +483,11 @@ class TestPhase7(LedgerCase):
     def test_commit_by_recorded_and_defaults_unknown(self):
         self.init()
         self.add_goal("G1")
-        self.ok("commit", REPO, T, "G1", "abc1234", "--by", "fiqbal")
+        self.ok("commit", REPO, T, "G1", "abc1234", "--by", "alice")
         self.ok("commit", REPO, T, "G1", "def5678")
         g = self.data()["goals"]["G1"]
         self.assertEqual(g["commits"], ["abc1234", "def5678"])
-        self.assertEqual(g["commit_by"], {"abc1234": "fiqbal", "def5678": "unknown"})
+        self.assertEqual(g["commit_by"], {"abc1234": "alice", "def5678": "unknown"})
 
     def test_route_reason_stored_shown_and_in_scorecard(self):
         self.init()
@@ -509,10 +509,10 @@ class TestPhase7(LedgerCase):
     def test_deviation_recorded_and_shown_everywhere(self):
         self.init()
         self.add_goal("G1")
-        self.ok("deviation", REPO, T, "G1", "--text", "used X instead of Y", "--approved-by", "fiqbal")
+        self.ok("deviation", REPO, T, "G1", "--text", "used X instead of Y", "--approved-by", "alice")
         dev = self.data()["goals"]["G1"]["deviations"][0]
         self.assertEqual(dev["text"], "used X instead of Y")
-        self.assertEqual(dev["approved_by"], "fiqbal")
+        self.assertEqual(dev["approved_by"], "alice")
         self.assertRegex(dev["date"], r"^\d{4}-\d{2}-\d{2}$")
         self.assertIn("used X instead of Y", (self.tdir / "G1.md").read_text(encoding="utf-8"))
         self.assertIn("used X instead of Y", (self.tdir / "ledger.md").read_text(encoding="utf-8"))
@@ -526,12 +526,12 @@ class TestPhase7(LedgerCase):
     def test_scorecard_evidence_by_producer(self):
         self.init()
         self.add_goal("G1")
-        for by in ("engineer", "engineer", "fiqbal"):
+        for by in ("engineer", "engineer", "alice"):
             self.ok("evidence", REPO, T, "G1", "--proof", "1", "--file", self.make_evidence_file(),
                     "--result", "pass", "--by", by)
         sc = self.ok("scorecard", REPO, T)
         self.assertRegex(sc, r"engineer\D+2")
-        self.assertRegex(sc, r"fiqbal\D+1")
+        self.assertRegex(sc, r"alice\D+1")
 
     def test_old_format_ledger_loads_and_accepts_new_commands(self):
         d = self.tdir
@@ -540,7 +540,7 @@ class TestPhase7(LedgerCase):
             "repo": REPO, "ticket": T, "outcome": "Old", "created": "2026-01-01T00:00:00+00:00",
             "ticket_state": "CLEAR",
             "clarity": {"verdict": "CLEAR", "reason": "r", "rounds": 0},
-            "plan": {"version": 1, "approved_by": "fiqbal", "approved_date": "2026-01-01"},
+            "plan": {"version": 1, "approved_by": "alice", "approved_date": "2026-01-01"},
             "assumptions": [],
             "goals": {"G1": {
                 "title": "Old goal", "depends": [], "risk": "Low", "proof": ["a", "b"],
@@ -559,8 +559,8 @@ class TestPhase7(LedgerCase):
         self.assertIn("unknown", sc)
         self.ok("evidence", REPO, T, "G1", "--proof", "2", "--file", self.make_evidence_file(),
                 "--result", "pass", "--by", "someone")
-        self.ok("deviation", REPO, T, "G1", "--text", "changed", "--approved-by", "fiqbal")
-        self.ok("commit", REPO, T, "G1", "zzz", "--by", "fiqbal")
+        self.ok("deviation", REPO, T, "G1", "--text", "changed", "--approved-by", "alice")
+        self.ok("commit", REPO, T, "G1", "zzz", "--by", "alice")
         self.ok("route", REPO, T, "--agent", "a", "--expected", "x", "--reported", "y")
         self.assertIn("changed", self.ok("status", REPO, T))
         self.assertIn("G1", (d / "G1.md").read_text(encoding="utf-8"))

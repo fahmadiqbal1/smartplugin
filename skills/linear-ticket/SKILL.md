@@ -3,12 +3,12 @@ name: linear-ticket
 description: The team's Linear ticket format and update rules. Loaded only when a Linear ticket is read for /work, created, or updated.
 ---
 
-The section between the two marker lines below is the team's own text, copied word for word. Do not edit it. The additions that follow it are the pipeline's.
+The section between the two marker lines below is the team's ticket format, copied word for word except that real ticket keys, a teammate's name and a product name were replaced by generic examples. Do not edit it. The additions that follow it are the pipeline's.
 
 <!-- BEGIN TEAM FORMAT (verbatim) -->
 # Linear ticket format and update rules
 
-Every Linear issue follows the format of PAK-166. Use it when creating or updating any ticket.
+Every Linear issue follows the format below. Use it when creating or updating any ticket.
 
 ## Sections, in this order
 
@@ -23,14 +23,14 @@ End with urgency and timing (e.g. "not urgent, but needed before production").
 
 ## Out of scope
 * Related work this ticket deliberately excludes, with owner and timing if known,
-  e.g. "## Out of scope (Mark, later)". Note dependencies (e.g. "PAK-190").
+  e.g. "## Out of scope (owner, later)". Note dependencies (e.g. "PROJ-190").
 * If nothing is known, write "Not yet defined." Never invent items.
 
 ## Done when
 - [ ] Checkable acceptance criteria. Prefer literal tests (`curl … returns 200`,
       a named test that fails on current `dev`).
 - [ ] A regression check (existing behaviour unchanged).
-- [ ] A hygiene check (e.g. no real Airtable IDs or client names in committed code).
+- [ ] A hygiene check (e.g. no real record IDs or client names in committed code).
 - [x] Only check an item when there is evidence; put the evidence in brackets:
       (test name, commit hash, date, who confirmed).
 
@@ -45,7 +45,7 @@ Commit tables, implementation pointers, file lists, anything mainly for agents.
 - Short, plain sentences. Use the same term for the same thing throughout.
 - Paths, URLs, commands, field names and codes in `code formatting`.
 - No client names in committed code or copy. Refer to "a client" or "utilities".
-- Mention other tickets by ID (PAK-123) so Linear links them.
+- Mention other tickets by ID (PROJ-123) so Linear links them.
 
 ## Rules for updating an existing ticket
 1. NEVER change the title. It breaks the branch and PR link to the repo.
@@ -102,7 +102,7 @@ Used when the verdict is NEEDS CLARIFICATION. The lead sees the questions first 
 - Open with one line saying the ticket cannot be planned until these are answered; do not change the ticket's description, status, assignee, labels or project.
 - Shape:
   ```
-  Before this ticket can be planned, a few questions (PAK-123):
+  Before this ticket can be planned, a few questions (PROJ-123):
   1. <question>
      - Missing: ...
      - Changes: ...

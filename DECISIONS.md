@@ -1,7 +1,7 @@
 # Decisions
 
 ## 8. The pipeline lives in its own folder, as a plugin (2026-11-12)
-The pipeline is a plugin in `C:\Users\Lenovo\OneDrive - Caliber Engineering Solutions\Desktop\Linear - Github Development Pipeline\`, in its own Git repository. The product repository receives no files. Repository facts live in `repos/<name>.md` profiles; a peer adds a profile for their repository. This replaces the earlier idea of hiding the kit inside the repository.
+The pipeline is a plugin in its own folder and its own Git repository. The product repository receives no files. Repository facts live in `repos/<name>.md` profiles; a peer adds a profile for their repository. Profiles describe private repositories, so they stay on the owner's machine and are git-ignored (decision 18). This replaces the earlier idea of hiding the kit inside the repository.
 
 ## 9. Four models, by role, declared in agent files (2026-11-12)
 Fable 5.2 plans, Opus 5.5 orchestrates, Sonnet 5.5 implements and tests, Haiku 5.5 documents and hands off. Routing is verified at runtime (each agent reports its model ID on its first line) and after the run (transcript audit). Only the planner may be substituted without asking.
@@ -10,13 +10,13 @@ Fable 5.2 plans, Opus 5.5 orchestrates, Sonnet 5.5 implements and tests, Haiku 5
 Not the transcript, not `/goal`, not an agent's report. `/goal` may be used by the lead as a watchdog for one goal; the pipeline never sets it.
 
 ## B.12 Answers recorded on 2026-11-12
-1. Folder as in decision 8, local Git repository started the same day (`main`, no remote). Kept separate and clean so it can be handed to other team members.
-2. Models: Opus 5.5 orchestrates; Sonnet 5.5 builds the pipeline and later implements goals; Fable 5.2 plans, with **Opus 5.5 as the planner fallback** (not Fable 5.1), because Opus is included in the team plan. Fable 5.2 was measured as available under the Claude.ai team login with no API key.
-3. Pilot ticket: PAK-162 only. No other ticket or repository is read or touched. The teammate's-branch test and the wrong-repository test use fixtures, never real tickets. The unclear-ticket test uses PAK-162 if the clarity gate fires on it, otherwise a fixture.
+1. The plugin lives in its own folder, kept separate and clean so it can be handed to other team members.
+2. Models: Opus 5.5 orchestrates; Sonnet 5.5 builds the pipeline and later implements goals; Fable 5.2 plans, with **Opus 5.5 as the planner fallback**.
+3. Pilot scope: one ticket only. No other ticket or repository is read or touched. The tests of a teammate's branch and of a wrong repository use fixtures, never real tickets. The unclear-ticket test uses the pilot ticket if the clarity gate fires on it, otherwise a fixture.
 4. Pilot depth: the full pipeline, back and forth, but no new pull request. Pushes to the pilot branch prompt as always. The pipeline decides between merge, rebase and rebuild by the sync rules and asks before acting.
-5. Linear writes on PAK-162 are allowed, each with a prompt.
+5. Linear writes on the pilot ticket are allowed, each with a prompt.
 6. Items 3 to 6 and 8 of the approval checkpoint stand as proposed: the clarity gate, the delivery loop with two remediation rounds, the ledger as the only source of completion, the ask and deny rules in user settings, and the scorecard in every pull request description.
-7. State of the practice clone was measured read-only on 2026-11-12: the branch is level with its remote, 11 commits ahead of and 6 behind `dev`, with overlapping imported history; a rebuild from `dev` is the expected advice, and the pipeline must ask before doing anything.
+7. The state of the practice clone was measured read-only before the pilot. When an old branch carries its own import of the project and overlaps the base branch, a rebuild from the base is the expected advice, and the pipeline must ask before doing anything.
 
 ## 11. Large goals are split and the engineer gets more turns (2026-11-12)
 UI goals came in 4 to 6 times their estimate and one engineer hit its 60-turn limit. The engineer now has 120 turns; the orchestrator splits a contract estimated above about 800 lines and resumes a turn-limited engineer once before escalating.
@@ -37,4 +37,13 @@ After two review passes, what remains is reported and the lead decides. A fix ma
 Fable 5.2 planned the pipeline's own architecture. Now that the pipeline is built, ticket planning runs on Opus 5.5 (`goal-planner`), which the lead judged the better-optimised choice. Fable 5.2 at high effort (`goal-planner-complex`) is used only for a super complex ticket (criteria in `agents/goal-planner.md`) and only when the lead approves it for that ticket; if it fails, the Opus plan stands. This replaces the planner part of decision 9 and B.12 item 2, and decision 14's fallback (`goal-planner-fallback` is removed).
 
 ## 17. The pipeline keeps the Linear ticket up to date (2026-11-12)
-On PAK-211 the ticket's Status section and Done-when tick boxes had fallen behind the branch. `/work` stage 6c now drafts a ticket refresh at set points (when stage 1 finds it out of date, after each goal's commit, after an approved decision, before the pull request) and writes it only on the lead's yes. A teammate's commits are never reworded; our changes are our own commits.
+On one ticket the Status section and Done-when tick boxes had fallen behind the branch. `/work` stage 6c now drafts a ticket refresh at set points (when stage 1 finds it out of date, after each goal's commit, after an approved decision, before the pull request) and writes it only on the lead's yes. A teammate's commits are never reworded; our changes are our own commits.
+
+## 18. What is public and what stays local (2026-11-15)
+The plugin is published; repository profiles, pilot notes and any other file about a private repository are not. `.gitignore` excludes `repos/*.md` (except `repos/TEMPLATE.md`) and `private/`, so a fresh clone behaves like the owner's checkout. Published text uses generic examples: ticket keys such as `PROJ-123`, no personal or organisation paths, no account or plan details. A cleanup commit does not remove earlier content from Git history; removing confidential content from history is a separate, deliberate decision.
+
+## 19. The guard judges where a push goes, in the repository it targets (2026-11-15)
+`git push origin HEAD` and a bare `git push` do not name a branch, so the guard now resolves the branch: `hooks/guard-push.py` reads the target repository (`git -C`, `--git-dir`, `GIT_DIR=`, an earlier `cd`, `bash -c`, `eval`) and denies the push when the branch it would update is protected. It also denies push destinations it cannot determine (an unresolved variable or repository, `-c` and `GIT_CONFIG_*` settings, an earlier `git switch` or `git config` on the same line), bulk and delete pushes (`--all`, `--mirror`, `--prune`, `:`), configured push refspecs (which Git also applies to a source-only refspec) and `push.default` settings that lead to a protected branch, aliases that hide a push, substitutions inside quotes and unquoted heredocs, and branches listed in the repository setting `pipeline.localonly`. When the checker cannot run `git` it denies; it never reads that as "not a repository". The supported command forms, the cases refused because they are ambiguous, what is not covered, and the rule for further guard work (no rule without a failing test; no parser for what needs a real shell) are in `GUARD.md`. The guard reads command text, so it is a seatbelt: GitHub branch protection on `main` is the enforcement, and a person pushes to `main` only by pull request. Using a different spelling of a command the guard just denied is not a workaround; the denial is a stop and the owner decides.
+
+## 20. One test runner, on every supported platform (2026-11-15)
+`tests/run-all.sh` runs every suite (script and JSON checks, goal ledger, guard table, guard against real temporary repositories, model audit). CI runs it on Linux with the oldest supported Python (3.9) and the current one, on macOS and on Windows under Git Bash. Scripts find Python through `scripts/find-python.sh` (python3, then python, then `py -3`, version 3.9 or newer) and say so clearly when none exists, instead of calling `python` blindly.

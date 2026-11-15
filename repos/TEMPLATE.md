@@ -4,7 +4,7 @@ Copy to `repos/<name>.md`. Fill every section. A command counts as verified only
 
 ## Match
 - Remote URL pattern: `<for example github.com/<owner>/<repo>>`
-- Ticket key prefix: `<for example PAK->`
+- Ticket key prefix: `<for example PROJ->`
 - What this repository contains (one or two sentences, so the planner can tell when a ticket belongs elsewhere):
 
 ## Verified commands

@@ -12,11 +12,11 @@ deny() {   # $1 = plain reason (no double quotes)
 }
 
 # --- read the command from the hook JSON (python; standalone jq is not installed). Fail closed. ---
-PY=""
-for p in python python3 py; do command -v "$p" >/dev/null 2>&1 && { PY=$p; break; }; done
-[ -n "$PY" ] || deny "no python found to read the hook input, so nothing can be checked."
+src="${BASH_SOURCE[0]}"; case "$src" in */*) here="${src%/*}" ;; *) here="." ;; esac
+. "$here/../scripts/find-python.sh" 2>/dev/null
+find_python 2>/dev/null || deny "no Python 3.9 or newer found to read the hook input, so nothing can be checked."
 input=$(cat)
-raw=$(printf '%s' "$input" | "$PY" -c '
+raw=$(printf '%s' "$input" | "${PYTHON[@]}" -c '
 import sys, json
 c = json.loads(sys.stdin.buffer.read())["tool_input"]["command"]
 assert isinstance(c, str)
@@ -54,13 +54,27 @@ if has 'git[^|;&]*[[:space:]]push'; then
   # 8. Deleting a remote branch: --delete, -d, or a :branch refspec.
   has 'git[^|;&]*[[:space:]]push[^|;&]*([[:space:]]--delete|[[:space:]]-d([[:space:]]|$)|[[:space:]]:[A-Za-z0-9._/-])' \
     && deny "deleting a remote branch is not allowed."
-  # 7b. Bare push while standing on a protected branch.
-  current=$(git branch --show-current 2>/dev/null)
-  for p in $PROTECTED; do
-    if [ "$current" = "$p" ] && ! has 'git[^|;&]*[[:space:]]push[^|;&]*[[:space:]]origin[[:space:]]+[^[:space:]"-]'; then
-      deny "you are on protected branch $p and this push has no explicit feature branch."
-    fi
-  done
+fi
+
+# 7b. Where does this push really go? Resolved by guard-push.py from the target repository (git -C, cd, GIT_DIR, bash -c),
+#     so `git push origin HEAD`, a bare `git push` and a push from another folder are judged on the branch they would update.
+#     Any git command is sent to it, because an alias (git p) can hide the word push.
+if has '(^|[^[:alnum:]_-])git([^[:alnum:]_-]|$)|(^|[^[:alnum:]_-])push([^[:alnum:]_-]|$)'; then
+  push_check="$here/guard-push.py"
+  [ -f "$push_check" ] || deny "guard-push.py is missing, so where a push goes cannot be checked."
+  # A native Windows Python cannot open a Git Bash path such as /d/a/x/guard-push.py: give it C:/... instead.
+  command -v cygpath >/dev/null 2>&1 && push_check=$(cygpath -m "$push_check")
+  errfile=$(mktemp 2>/dev/null) || errfile=/dev/null
+  verdict=$(printf '%s' "$input" | GUARD_PROTECTED="$PROTECTED" "${PYTHON[@]}" "$push_check" 2>"$errfile"); rc=$?
+  if [ "$rc" -ne 0 ]; then
+    why=$(tr '"\\\r\n' "'/  " < "$errfile" 2>/dev/null); [ "$errfile" = /dev/null ] || rm -f "$errfile" 2>/dev/null
+    deny "the push check failed to run (failing closed): ${why:0:200}"
+  fi
+  [ "$errfile" = /dev/null ] || rm -f "$errfile" 2>/dev/null
+  if [ -n "$verdict" ]; then
+    verdict=$(printf '%s' "$verdict" | tr '"\\\r\n' "'/  ")   # the reason goes into JSON: no quotes, backslashes or line breaks
+    deny "$verdict"
+  fi
 fi
 
 # 9. Secret files named in any shell command. Example files are allowed, so drop *.example* words first.

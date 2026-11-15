@@ -24,7 +24,7 @@ A teammate's branch is never rebased, force-pushed or rebuilt by us. Fixes for i
 ## Two branches that touch the same files
 - Pushed is not merged. A teammate's pushed branch is not part of the base until its pull request merges.
 - Never merge one feature branch into another to "get ahead" unless the lead approves a deliberate dependency.
-- Conflicts are resolved on a trial branch in a separate worktree first (outside OneDrive, under `C:\Users\Lenovo\claude-worktrees\<repo>\`), so both real branches stay untouched until the lead approves a plan.
+- Conflicts are resolved on a trial branch in a separate worktree first (outside any cloud-synced folder such as OneDrive, for example under `<home>/claude-worktrees/<repo>/`), so both real branches stay untouched until the lead approves a plan.
 
 ## Merge order
 Recommend the order using these, strongest first:
