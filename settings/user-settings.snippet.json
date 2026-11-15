@@ -1,0 +1,72 @@
+{
+  "env": {
+    "AWS_PROFILE": "floci"
+  },
+  "permissions": {
+    "allow": [
+      "Bash(git pull --ff-only*)",
+      "Bash(git switch *)",
+      "PowerShell(git pull --ff-only*)",
+      "PowerShell(git switch *)"
+    ],
+    "ask": [
+      "Bash(git commit *)",
+      "Bash(git push *)",
+      "Bash(git rebase *)",
+      "Bash(git merge *)",
+      "Bash(git switch -c *)",
+      "Bash(git switch --create *)",
+      "Bash(git checkout -b *)",
+      "Bash(git worktree *)",
+      "Bash(gh pr create *)",
+      "Bash(gh pr comment *)",
+      "Bash(gh pr review *)",
+      "Bash(gh pr edit *)",
+      "Bash(gh pr close *)",
+      "Bash(gh api *)",
+      "Bash(scripts/floci/*)",
+      "Bash(python scripts/ops/run_local.py *)",
+      "Bash(python scripts/ops/verify_run.py *)",
+      "PowerShell(git commit *)",
+      "PowerShell(git push *)",
+      "PowerShell(git rebase *)",
+      "PowerShell(git merge *)",
+      "PowerShell(git switch -c *)",
+      "PowerShell(git switch --create *)",
+      "PowerShell(git checkout -b *)",
+      "PowerShell(git worktree *)",
+      "PowerShell(gh pr create *)",
+      "PowerShell(gh pr comment *)",
+      "PowerShell(gh pr review *)",
+      "PowerShell(gh pr edit *)",
+      "PowerShell(gh pr close *)",
+      "PowerShell(gh api *)",
+      "mcp__claude_ai_Linear__save_*",
+      "mcp__claude_ai_Linear__delete_*"
+    ],
+    "deny": [
+      "Bash(gh pr merge *)",
+      "PowerShell(gh pr merge *)",
+      "Bash(aws *)",
+      "Bash(cdk *)",
+      "Bash(sam *)",
+      "Bash(ces-restore *)",
+      "PowerShell(aws *)",
+      "PowerShell(cdk *)",
+      "PowerShell(sam *)",
+      "PowerShell(ces-restore *)",
+      "Read(**/.env*)",
+      "Read(**/secret*.json)",
+      "Read(**/smtp*.json)",
+      "Read(**/*.pem)",
+      "Read(**/*.key)",
+      "Read(**/infra/secrets/**)",
+      "Edit(**/.env*)",
+      "Edit(**/secret*.json)",
+      "Edit(**/smtp*.json)",
+      "Edit(**/*.pem)",
+      "Edit(**/*.key)",
+      "Edit(**/infra/secrets/**)"
+    ]
+  }
+}

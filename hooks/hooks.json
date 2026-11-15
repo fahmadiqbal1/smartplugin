@@ -1,0 +1,26 @@
+{
+  "description": "fahmad-pipeline: guard against destructive Git/GitHub commands and secret files; log which subagent models start",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-git.sh\""
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/log-agent.sh\""
+          }
+        ]
+      }
+    ]
+  }
+}
