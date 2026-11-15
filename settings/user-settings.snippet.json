@@ -1,7 +1,4 @@
 {
-  "env": {
-    "AWS_PROFILE": "floci"
-  },
   "permissions": {
     "allow": [
       "Bash(git pull --ff-only*)",
@@ -24,9 +21,6 @@
       "Bash(gh pr edit *)",
       "Bash(gh pr close *)",
       "Bash(gh api *)",
-      "Bash(scripts/floci/*)",
-      "Bash(python scripts/ops/run_local.py *)",
-      "Bash(python scripts/ops/verify_run.py *)",
       "PowerShell(git commit *)",
       "PowerShell(git push *)",
       "PowerShell(git rebase *)",

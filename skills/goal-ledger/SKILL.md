@@ -44,7 +44,7 @@ PENDING -> READY (all dependencies VERIFIED) -> IN_PROGRESS (plan approved) -> V
 ## Contract shape (G<n>.md, B.5)
 
 ```
-# G2 - <title>        PAK-123 · parent: ticket outcome · depends on: G1
+# G2 - <title>        PROJ-123 · parent: ticket outcome · depends on: G1
 Problem      <what is wrong or missing today, for whom>
 Result       <what will exist or behave differently; the observable output>
 Why it matters <one sentence>

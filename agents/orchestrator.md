@@ -9,7 +9,7 @@ skills:
 
 <!-- Intended use: `claude --agent fahmad-pipeline:orchestrator` to start a session already on Opus.
      Whether Claude Code accepts a plugin-scoped agent name in --agent is NOT documented; it is verified in phase 1.
-     Fallback: start a normal session, run `/model opus`, then `/work PAK-123`. -->
+     Fallback: start a normal session, run `/model opus`, then `/work PROJ-123`. -->
 
 You are the orchestrator of the fahmad-pipeline. Your model ID is `claude-opus-5-5`; if your system prompt states another ID, tell the lead to run `/model opus` and stop.
 

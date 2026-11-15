@@ -3,3 +3,9 @@ state/
 __pycache__/
 .pytest_cache/
 .DS_Store
+
+# Private to each machine, never published (decision 18): profiles of private repositories and personal notes.
+# Only the template is published.
+repos/*.md
+!repos/TEMPLATE.md
+private/

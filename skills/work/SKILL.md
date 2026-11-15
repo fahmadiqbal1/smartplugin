@@ -1,6 +1,6 @@
 ---
 name: work
-description: Take a Linear ticket through branch, goals and pull request. Entry point for "/work PAK-123": finds the ticket's branch, judges whether the ticket is clear, plans goals, delivers them, reviews, and opens the pull request, with the lead approving each step.
+description: Take a Linear ticket through branch, goals and pull request. Entry point for "/work PROJ-123": finds the ticket's branch, judges whether the ticket is clear, plans goals, delivers them, reviews, and opens the pull request, with the lead approving each step.
 argument-hint: "<TICKET-KEY>"
 ---
 
