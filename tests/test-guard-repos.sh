@@ -10,16 +10,17 @@ HOOK="$here/../hooks/guard-git.sh"
 . "$here/../scripts/find-python.sh"
 find_python || { echo "$PYTHON_MISSING_MSG"; exit 69; }
 
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+P() { cygpath -m "$1" 2>/dev/null || printf '%s' "$1"; }    # Git Bash path -> native path (identity elsewhere)
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT                  # $tmp is for bash (PATH entries, rm); ntmp is for git and Python
+ntmp=$(P "$tmp")
 : > "$tmp/gitconfig"
-export GIT_CONFIG_GLOBAL="$tmp/gitconfig" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
-P() { cygpath -m "$1" 2>/dev/null || printf '%s' "$1"; }
+export GIT_CONFIG_GLOBAL="$ntmp/gitconfig" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
 
-mkrepo() {   # name branch
-  local d="$tmp/$1"; git init -q "$d"
+mkrepo() {   # name branch -> prints the repository's native path. MSYS_NO_PATHCONV is set, so git.exe must be given native paths.
+  local d="$ntmp/$1"; git init -q "$d"
   git -C "$d" symbolic-ref HEAD "refs/heads/$2"
   git -C "$d" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m init
-  P "$d"
+  printf '%s' "$d"
 }
 MAIN=$(mkrepo main-repo main)
 FEAT=$(mkrepo feat-repo feature/x)
@@ -125,11 +126,22 @@ expect "HEAD on a local-only branch is denied"                DENY  "$LOCALON" "
 expect "a bare push on a local-only branch is denied"         DENY  "$LOCALON" "git push" "local-only"
 expect "other branches in that clone are fine"                ALLOW "$LOCAL" "git push origin HEAD"
 
+echo "== a broken checker fails closed and says why"
+mkdir -p "$tmp/broken/hooks" "$tmp/broken/scripts"
+cp "$here/../hooks/guard-git.sh" "$tmp/broken/hooks/"; cp "$here/../scripts/find-python.sh" "$tmp/broken/scripts/"
+printf 'import sys\nsys.stderr.write("boom: cannot open the file\\n")\nsys.exit(2)\n' > "$tmp/broken/hooks/guard-push.py"
+out=$(json "$FEAT" "git push origin HEAD" | "$BASH" "$tmp/broken/hooks/guard-git.sh")
+check "a crashing checker is a deny" "$(printf '%s' "$out" | grep -c '"permissionDecision":"deny"')" "1"
+check "the deny names the cause" "$(printf '%s' "$out" | grep -c 'failing closed): boom: cannot open the file')" "1"
+rm -f "$tmp/broken/hooks/guard-push.py"
+out=$(json "$FEAT" "git push origin HEAD" | "$BASH" "$tmp/broken/hooks/guard-git.sh")
+check "a missing checker is a deny" "$(printf '%s' "$out" | grep -c 'guard-push.py is missing')" "1"
+
 echo "== interpreter selection (a PATH holding only what the hook needs)"
 mkbin() {     # dir python-name...   (wrappers for the tools the hook needs, plus the named Python commands)
   local d="$1"; shift; mkdir -p "$d"
   local t real
-  for t in sed grep tr cat git; do
+  for t in sed grep tr cat git cygpath mktemp rm; do        # cygpath exists only on Windows; missing tools are skipped
     real=$(command -v "$t") || continue
     printf '#!/bin/sh\nexec "%s" "$@"\n' "$real" > "$d/$t"; chmod +x "$d/$t"
   done

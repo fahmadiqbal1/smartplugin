@@ -60,11 +60,19 @@ fi
 #     so `git push origin HEAD`, a bare `git push` and a push from another folder are judged on the branch they would update.
 #     Any git command is sent to it, because an alias (git p) can hide the word push.
 if has '(^|[^[:alnum:]_-])git([^[:alnum:]_-]|$)|(^|[^[:alnum:]_-])push([^[:alnum:]_-]|$)'; then
-  [ -f "$here/guard-push.py" ] || deny "guard-push.py is missing, so where a push goes cannot be checked."
-  verdict=$(printf '%s' "$input" | GUARD_PROTECTED="$PROTECTED" "${PYTHON[@]}" "$here/guard-push.py" 2>/dev/null) \
-    || deny "the push check failed to run (failing closed)."
+  push_check="$here/guard-push.py"
+  [ -f "$push_check" ] || deny "guard-push.py is missing, so where a push goes cannot be checked."
+  # A native Windows Python cannot open a Git Bash path such as /d/a/x/guard-push.py: give it C:/... instead.
+  command -v cygpath >/dev/null 2>&1 && push_check=$(cygpath -m "$push_check")
+  errfile=$(mktemp 2>/dev/null) || errfile=/dev/null
+  verdict=$(printf '%s' "$input" | GUARD_PROTECTED="$PROTECTED" "${PYTHON[@]}" "$push_check" 2>"$errfile"); rc=$?
+  if [ "$rc" -ne 0 ]; then
+    why=$(tr '"\\\r\n' "'/  " < "$errfile" 2>/dev/null); [ "$errfile" = /dev/null ] || rm -f "$errfile" 2>/dev/null
+    deny "the push check failed to run (failing closed): ${why:0:200}"
+  fi
+  [ "$errfile" = /dev/null ] || rm -f "$errfile" 2>/dev/null
   if [ -n "$verdict" ]; then
-    verdict=$(printf '%s' "$verdict" | tr '"\\\n' "'/ ")   # the reason goes into JSON: no quotes, backslashes or newlines
+    verdict=$(printf '%s' "$verdict" | tr '"\\\r\n' "'/  ")   # the reason goes into JSON: no quotes, backslashes or line breaks
     deny "$verdict"
   fi
 fi

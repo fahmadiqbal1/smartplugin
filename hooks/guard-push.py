@@ -133,11 +133,39 @@ class Ctx:
         return c
 
 
+def msys_to_drive(path):
+    """/c/Users/x -> C:/Users/x (how Git Bash on Windows writes a drive path); anything else is returned as is."""
+    m = re.match(r"^/([A-Za-z])(/.*)?$", path)
+    return m.group(1).upper() + ":" + (m.group(2) or "/") if m else path
+
+
+def to_native(path):
+    """Git Bash on Windows writes /c/Users/x or /tmp/x, but native Python and git need C:/Users/x."""
+    if os.name != "nt" or not path.startswith("/"):
+        return path
+    converted = msys_to_drive(path)
+    if converted != path:
+        return converted
+    try:
+        r = subprocess.run(["cygpath", "-m", path], capture_output=True, text=True, timeout=10)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    except Exception:
+        pass
+    return path
+
+
+def say(message):
+    """Write a line with a plain newline; print() would write \\r\\n on Windows and corrupt the hook's JSON."""
+    sys.stdout.buffer.write((message + "\n").encode("utf-8", "replace"))
+    sys.stdout.flush()
+
+
 def resolve_dir(base_dir, path, base_unknown):
     """Directory a cd or -C leads to; None when it cannot be known from the text (variables, `cd -`)."""
     if path is None or re.search(r"[$`]", path) or path == "-":
         return None
-    path = os.path.expanduser(path)
+    path = to_native(os.path.expanduser(path))
     if os.path.isabs(path):
         return path
     return None if base_unknown or base_dir is None else os.path.join(base_dir, path)
@@ -193,6 +221,8 @@ def check_git_push(args, ctx, env_gitdir):
         i += 1
         break
     rest = args[i:]
+    if directory and not unknown and not os.path.isdir(directory):
+        unknown = True          # a directory that does not resolve here may still be real to git: do not guess
     base = ["git"] + (["-C", directory] if directory and not unknown else []) + (["--git-dir=" + gitdir] if gitdir else [])
     if sub is None:
         return
@@ -308,20 +338,21 @@ def main():
     data = json.loads(sys.stdin.buffer.read())
     cmd = data["tool_input"]["command"]
     cmd = cmd.replace("\\\r\n", " ").replace("\\\n", " ")
-    cwd = data.get("cwd") or os.getcwd()
+    cwd = to_native(data.get("cwd") or os.getcwd())
     try:
         analyse(cmd, Ctx(cwd))
     except Deny as e:
-        print(str(e))
+        say(str(e))
     except Unknown as e:
-        print("%s. Name the branch explicitly, or run `git -C <dir> push <remote> <branch>`." % e)
+        say("%s. Name the branch explicitly, or run `git -C <dir> push <remote> <branch>`." % e)
     except ValueError:
         if re.search(r"\bgit\b[\s\S]*\bpush\b", cmd):
-            print("this command mentions git push but its quoting could not be parsed, so the destination cannot be checked.")
+            say("this command mentions git push but its quoting could not be parsed, so the destination cannot be checked.")
 
 
 if __name__ == "__main__":
     try:
         main()
-    except Exception:
+    except Exception as exc:          # the caller treats a non-zero exit as a deny and shows this text
+        sys.stderr.write("%s: %s\n" % (type(exc).__name__, exc))
         sys.exit(1)
