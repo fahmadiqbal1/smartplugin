@@ -229,6 +229,19 @@ def configured_push_specs(repo, remote):
     return specs + [v for k, v in repo.overrides if re.match(pattern, k, re.I)]
 
 
+def mirror_remote(repo, remote):
+    """Name of a selected remote that has remote.<name>.mirror enabled (then a plain push mirrors every ref), or None."""
+    pattern = r"^remote\..*\.mirror$" if remote is None else r"^remote\.%s\.mirror$" % re.escape(remote)
+    r = run_git(repo.base, "config", "--get-regexp", pattern)
+    lines = r.stdout.split("\n") if r.returncode == 0 else []
+    lines += ["%s %s" % (k, v) for k, v in repo.overrides if re.match(pattern, k, re.I)]
+    for line in lines:
+        key, _, value = line.partition(" ")           # a key with no value is a boolean true
+        if key and value.strip().lower() in ("", "true", "yes", "on", "1"):
+            return key[len("remote."):-len(".mirror")]
+    return None
+
+
 def short(ref):
     for prefix in ("refs/heads/", "heads/"):
         if ref.startswith(prefix):
@@ -361,6 +374,9 @@ def check_push(rest, repo, st):
         raise Unknown("an earlier command on this line may change the current branch")
     local_only = local_only_names(repo)
     where = " (repository %s)" % repo.directory if repo.directory else ""
+    mirrored = mirror_remote(repo, remote)
+    if mirrored:
+        raise Deny("remote %s has mirror enabled, so a push to it updates every ref, including protected branches." % mirrored)
 
     if refspecs:
         for spec in refspecs:

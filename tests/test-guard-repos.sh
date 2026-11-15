@@ -36,6 +36,9 @@ CFG=$(mkrepo cfg-repo feature/c)          # a configured push refspec that targe
 git -C "$CFG" config remote.origin.push HEAD:refs/heads/main
 MAPPED=$(mkrepo mapped-repo feature/q)    # remote.origin.push maps this branch to a protected one (git applies it to source-only refspecs too)
 git -C "$MAPPED" config remote.origin.push refs/heads/feature/q:refs/heads/dev
+MIRROR=$(mkrepo mirror-repo feature/r); git -C "$MIRROR" config remote.origin.mirror true   # a plain push to it mirrors every ref
+MIRROR2=$(mkrepo mirror2-repo feature/r2); git -C "$MIRROR2" config remote.origin.url ../x   # a different remote is not affected
+git -C "$MIRROR2" config remote.backup.mirror true
 MATCH=$(mkrepo match-repo feature/m); git -C "$MATCH" config push.default matching
 LOCAL=$(mkrepo local-repo feature/l)      # private-history is a local-only branch here
 git -C "$LOCAL" branch private-history; git -C "$LOCAL" config --add pipeline.localonly private-history
@@ -134,6 +137,11 @@ expect "--config-env is denied (settings from the environment)" DENY "$FEAT" "gi
 expect "a source-only refspec is mapped by remote.origin.push" DENY "$MAPPED" "git push origin refs/heads/feature/q" "protected branch dev"
 expect "any source-only refspec sees the configured mapping"  DENY  "$MAPPED" "git push origin feature/q" "protected branch dev"
 expect "a bare push uses the configured mapping"              DENY  "$MAPPED" "git push" "protected branch dev"
+expect "remote.<name>.mirror makes a bare push a mirror push"  DENY  "$MIRROR" "git push" "mirror"
+expect "remote.<name>.mirror applies when the remote is named" DENY  "$MIRROR" "git push origin HEAD" "mirror"
+expect "-c remote.<name>.mirror=true is applied"              DENY  "$FEAT" "git -c remote.origin.mirror=true push origin HEAD" "mirror"
+expect "a mirror setting on another remote does not matter"   ALLOW "$MIRROR2" "git push origin HEAD"
+expect "an unresolved repository may hide an alias for push"  DENY  "$FEAT" 'cd "$REPO"; git publish' "may be an alias"
 expect "detached HEAD: push origin HEAD is left to git"       ALLOW "$DET" "git push origin HEAD"
 expect "detached HEAD: HEAD:main is still denied"             DENY  "$DET" "git push origin HEAD:main" "protected branch main"
 
