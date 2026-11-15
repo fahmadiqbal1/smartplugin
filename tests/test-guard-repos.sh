@@ -138,10 +138,15 @@ out=$(json "$FEAT" "git push origin HEAD" | "$BASH" "$tmp/broken/hooks/guard-git
 check "a missing checker is a deny" "$(printf '%s' "$out" | grep -c 'guard-push.py is missing')" "1"
 
 echo "== interpreter selection (a PATH holding only what the hook needs)"
+GITDIR=""
+if command -v cygpath >/dev/null 2>&1; then GITDIR=":$(dirname "$(command -v git)")"; fi   # Windows: see mkbin
 mkbin() {     # dir python-name...   (wrappers for the tools the hook needs, plus the named Python commands)
   local d="$1"; shift; mkdir -p "$d"
   local t real
+  # On Windows the hook's native Python starts git.exe itself and cannot run a shell-script wrapper, so there the real
+  # git directory is added to PATH instead (it holds no Python); git is wrapped everywhere else.
   for t in sed grep tr cat git cygpath mktemp rm; do        # cygpath exists only on Windows; missing tools are skipped
+    [ "$t" = git ] && [ -n "$GITDIR" ] && continue
     real=$(command -v "$t") || continue
     printf '#!/bin/sh\nexec "%s" "$@"\n' "$real" > "$d/$t"; chmod +x "$d/$t"
   done
@@ -153,10 +158,14 @@ mkbin() {     # dir python-name...   (wrappers for the tools the hook needs, plu
 mkbin "$tmp/bin-py3" python3
 mkbin "$tmp/bin-py" python
 mkbin "$tmp/bin-none"
-v=$(verdict "$FEAT" "git push origin HEAD" "$tmp/bin-py3");  check "only python3 on PATH: feature push allowed" "$v" "ALLOW"
-v=$(verdict "$MAIN" "git push origin HEAD" "$tmp/bin-py3");  check "only python3 on PATH: main push denied" "${v%%:*}" "DENY"
-v=$(verdict "$MAIN" "git push origin HEAD" "$tmp/bin-py");   check "only python on PATH: main push denied" "${v%%:*}" "DENY"
-v=$(verdict "$FEAT" "git push origin HEAD" "$tmp/bin-none"); check "no Python on PATH: fails closed" "${v%%:*}" "DENY"
+mkbin "$tmp/bin-nogit" python3; rm -f "$tmp/bin-nogit/git"
+v=$(verdict "$FEAT" "git push origin HEAD" "$tmp/bin-py3$GITDIR");  check "only python3 on PATH: feature push allowed" "$v" "ALLOW"
+v=$(verdict "$MAIN" "git push origin HEAD" "$tmp/bin-py3$GITDIR");  check "only python3 on PATH: main push denied" "${v%%:*}" "DENY"
+v=$(verdict "$MAIN" "git push origin HEAD" "$tmp/bin-py$GITDIR");   check "only python on PATH: main push denied" "${v%%:*}" "DENY"
+v=$(verdict "$FEAT" "git push origin HEAD" "$tmp/bin-none$GITDIR"); check "no Python on PATH: fails closed" "${v%%:*}" "DENY"
 check "no Python on PATH: the reason says what is missing" "$(printf '%s' "$v" | grep -c 'no Python 3.9 or newer')" "1"
+v=$(verdict "$MAIN" "git push origin HEAD" "$tmp/bin-nogit"); check "git cannot be run: a push from the protected branch is denied" "${v%%:*}" "DENY"
+v=$(verdict "$FEAT" "git push origin HEAD" "$tmp/bin-nogit"); check "git cannot be run: even a feature push is denied (never guess)" "${v%%:*}" "DENY"
+check "git cannot be run: the reason says so" "$(printf '%s' "$v" | grep -c 'git could not be run')" "1"
 
 [ $fail -eq 0 ] && echo "ALL GUARD REPO TESTS PASSED" || { echo "GUARD REPO TESTS FAILED"; exit 1; }

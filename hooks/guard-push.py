@@ -91,10 +91,11 @@ def segments(tokens):
 
 
 def run_git(base, *args):
+    """Run a read-only git command. If git cannot be run at all, stop: guessing 'not a repository' would fail open."""
     try:
         return subprocess.run(base + list(args), capture_output=True, text=True, timeout=10)
     except Exception:
-        return None
+        raise Unknown("git could not be run, so the repository cannot be checked")
 
 
 def cfg_all(base, key):
