@@ -32,6 +32,9 @@ git -C "$TRACK" config branch.feature/t.remote origin; git -C "$TRACK" config br
 UP=$(mkrepo up-repo feature/u)            # same, but push.default=upstream would push to main
 git -C "$UP" config branch.feature/u.remote origin; git -C "$UP" config branch.feature/u.merge refs/heads/main
 git -C "$UP" config push.default upstream
+UPLO=$(mkrepo uplo-repo feature/ul)       # tracks a local-only branch, and push.default=upstream would push there
+git -C "$UPLO" config branch.feature/ul.remote origin; git -C "$UPLO" config branch.feature/ul.merge refs/heads/private-history
+git -C "$UPLO" config push.default upstream; git -C "$UPLO" config --add pipeline.localonly private-history
 CFG=$(mkrepo cfg-repo feature/c)          # a configured push refspec that targets main
 git -C "$CFG" config remote.origin.push HEAD:refs/heads/main
 MAPPED=$(mkrepo mapped-repo feature/q)    # remote.origin.push maps this branch to a protected one (git applies it to source-only refspecs too)
@@ -126,6 +129,7 @@ expect "a feature branch tracking main: bare push, default settings, allowed (gi
 expect "a feature branch tracking main: push origin HEAD goes to the feature name" ALLOW "$TRACK" "git push origin HEAD"
 expect "push.default=upstream would push the tracking branch to main" DENY "$UP" "git push" "tracks protected branch main"
 expect "a configured push refspec to main is denied"          DENY  "$CFG" "git push" "protected branch main"
+expect "push.default=upstream applies the local-only list to the upstream branch" DENY "$UPLO" "git push" "local-only"
 expect "push.default=matching is denied"                      DENY  "$MATCH" "git push origin" "matching"
 expect "an alias for push on main is denied"                  DENY  "$ALIAS" "git p origin HEAD" "protected branch main"
 expect "an alias for push on a feature branch is allowed"     ALLOW "$ALIASF" "git p origin HEAD"
@@ -162,6 +166,16 @@ expect "a backtick substitution runs the push"                DENY  "$MAIN" "ech
 expect "an unquoted heredoc runs a substitution in its body"  DENY  "$MAIN" $'cat <<EOF\n$(git push origin HEAD)\nEOF' "protected branch main"
 expect "a quoted heredoc body is only text"                   ALLOW "$MAIN" $'cat <<\'EOF\'\n$(git push origin HEAD)\nEOF'
 expect "a PowerShell backtick continuation joins the refspec" ALLOW "$MAIN" $'git push origin `\nfeature/topic'
+expect "a bash backslash-newline joins words without a space" DENY  "$FEAT" $'git push origin ma\\\nin' "protected branch main"
+expect "a heredoc marker inside a comment starts no heredoc"  DENY  "$MAIN" $'# <<EOF\ngit push origin HEAD\nEOF' "protected branch main"
+expect "a heredoc marker inside quotes starts no heredoc"     DENY  "$MAIN" $'echo "<<EOF"\ngit push origin HEAD\nEOF' "protected branch main"
+expect "a real heredoc after other text still hides its body" ALLOW "$MAIN" $'cat <<EOF > note.txt\ngit push origin HEAD\nEOF'
+expect "nice -n 0 does not hide the push"                     DENY  "$MAIN" "nice -n 0 git push origin HEAD" "protected branch main"
+expect "sudo -u root does not hide the push"                  DENY  "$MAIN" "sudo -u root git push origin HEAD" "protected branch main"
+expect "a wrapper around a harmless command is not a push"    ALLOW "$MAIN" "nice -n 0 git status"
+expect "a substitution before a later cd runs in the first directory" DENY "$MAIN" "echo \"\$(git push origin HEAD)\"; cd \"$FEAT\"" "protected branch main"
+expect "a substitution after a cd runs in the new directory"  ALLOW "$FEAT" "cd \"$FEAT\"; echo \"\$(git push origin HEAD)\""
+expect "a substitution after a cd into the protected repo is denied" DENY "$FEAT" "cd \"$MAIN\"; echo \"\$(git push origin HEAD)\"" "protected branch main"
 
 echo "== earlier commands on the same line that change what a push means"
 expect "git switch before a HEAD push: the branch is not known" DENY "$LOCAL" "git switch private-history && git push origin HEAD" "current branch"

@@ -151,7 +151,6 @@ def command_substitutions(text, heredoc=False):
 def strip_heredocs(cmd):
     """Return (command without heredoc bodies, substitutions that the shell runs inside unquoted heredoc bodies).
     A quoted heredoc body is only text; an unquoted one still runs $( ) and backticks."""
-    start = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
     kept, pending, extras = [], [], []
     for line in cmd.split("\n"):
         if pending:
@@ -162,8 +161,22 @@ def strip_heredocs(cmd):
                 extras.extend(command_substitutions(line, heredoc=True))
             continue
         kept.append(line)
-        pending.extend((m.group(2), bool(m.group(1))) for m in start.finditer(line))
+        pending.extend(heredoc_starts(line))
     return "\n".join(kept), extras
+
+
+HEREDOC_START = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+
+
+def heredoc_starts(line):
+    """(delimiter, quoted) for each heredoc the shell really starts on this line: not one inside a comment or quotes."""
+    line = strip_comments(line)
+
+    def mask(m):      # a quoted span hides any << inside it, unless it is the delimiter itself (<<'EOF')
+        return m.group(0) if re.search(r"<<-?\s*$", line[:m.start()]) else "Q"
+
+    masked = re.sub(r"'[^']*'|\"(?:\\.|[^\"\\])*\"", mask, line)
+    return [(m.group(2), bool(m.group(1))) for m in HEREDOC_START.finditer(masked)]
 
 
 def tokenize(cmd):
@@ -403,6 +416,9 @@ def check_push(rest, repo, st):
         if merge and short(merge) in PROTECTED:
             raise Deny("branch %s tracks protected branch %s and push.default=%s would push there."
                        % (cur, short(merge), push_default))
+        if merge and short(merge) in local_only:
+            raise Deny("branch %s tracks local-only branch %s and push.default=%s would push there."
+                       % (cur, short(merge), push_default))
 
 
 def check_git(args, ctx, env_gitdir, st):
@@ -458,8 +474,9 @@ def check_git(args, ctx, env_gitdir, st):
 # ---------------------------------------------------------------- walking the command line
 
 def peel(words):
-    """Drop leading VAR=value assignments and wrappers (sudo, env, time ...). Returns (GIT_DIR value or None, words)."""
-    gitdir = None
+    """Drop leading VAR=value assignments and wrappers (sudo, env, time ...).
+    Returns (GIT_DIR value or None, words, whether a wrapper was dropped)."""
+    gitdir, wrapped = None, False
     while words:
         w = words[0]
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w):
@@ -473,10 +490,11 @@ def peel(words):
         prog = os.path.basename(w).lower()
         prog = prog[:-4] if prog.endswith(".exe") else prog
         if prog in WRAPPERS or (w.startswith("-") and len(words) > 1):
+            wrapped = wrapped or prog in WRAPPERS
             words = words[1:]
             continue
         break
-    return gitdir, words
+    return gitdir, words, wrapped
 
 
 def walk(text, ctx, st, depth):
@@ -490,11 +508,18 @@ def walk(text, ctx, st, depth):
             continue
         in_pipe = term in PIPES or term == "&" or prev_term in PIPES      # such a command runs in a subshell
         prev_term = term
-        env_gitdir, words = peel(words)
+        env_gitdir, words, wrapped = peel(words)
         if not words:
             continue
         prog = os.path.basename(words[0]).lower()
         prog = prog[:-4] if prog.endswith(".exe") else prog
+        if wrapped and prog not in ("cd", "pushd", "set-location", "sl", "eval", "git") and prog not in SHELLS:
+            # a wrapper's own operands (nice -n 0, sudo -u root ...) are not known, so look for git further along
+            for k, w in enumerate(words):
+                base = os.path.basename(w).lower()
+                if (base[:-4] if base.endswith(".exe") else base) == "git":
+                    words, prog = words[k:], "git"
+                    break
         if prog in ("cd", "pushd", "set-location", "sl"):
             if not in_pipe:
                 target = words[1] if len(words) > 1 else os.path.expanduser("~")
@@ -517,15 +542,22 @@ def analyse(cmd, ctx, st, depth=0):
         raise Deny("commands are nested too deeply to check.")
     text, heredoc_subs = strip_heredocs(cmd)
     text = strip_comments(text)
+    before = ctx.copy()
     walk(text, ctx, st, depth)
+    # A substitution runs where the shell is when it expands it, which may be before or after a cd on the same line:
+    # judge it in both directories.
     for inner in command_substitutions(text) + heredoc_subs:
-        analyse(inner, ctx.copy(), st, depth + 1)
+        analyse(inner, before.copy(), st, depth + 1)
+        if (ctx.cwd, ctx.unknown) != (before.cwd, before.unknown):
+            analyse(inner, ctx.copy(), st, depth + 1)
 
 
 def main():
     data = json.loads(sys.stdin.buffer.read())
     cmd = data["tool_input"]["command"]
-    for continuation in ("\\\r\n", "\\\n", "`\r\n", "`\n"):     # bash and PowerShell line continuations
+    for continuation in ("\\\r\n", "\\\n"):          # bash joins a backslash-newline without a space: ma\<newline>in is main
+        cmd = cmd.replace(continuation, "")
+    for continuation in ("`\r\n", "`\n"):            # PowerShell: a backtick at the end of a line continues the command
         cmd = cmd.replace(continuation, " ")
     cwd = to_native(data.get("cwd") or os.getcwd())
     try:
