@@ -194,9 +194,11 @@ expect "--dry-run after --no-dry-run counts"                  ALLOW "$MAIN" "git
 expect "the matching refspec ':' is denied"                   DENY  "$FEAT" "git push origin :" "matching refspec"
 expect "the forced matching refspec '+:' is denied"           DENY  "$FEAT" "git push origin +:" "matching refspec"
 expect "deleting a remote branch by refspec is denied"        DENY  "$FEAT" "git push origin :feature/old" "deleting"
-expect "--dry-run --all is still denied: the outer hook refuses bulk modes even as a dry run" DENY "$FEAT" "git push --dry-run --all origin" "--all"
-expect "--all --dry-run is denied too (either order)"         DENY  "$FEAT" "git push --all --dry-run origin" "--all"
-expect "--mirror --dry-run is denied too"                     DENY  "$FEAT" "git push --mirror --dry-run origin" "mirror"
+# The wording below is the OUTER hook's own rule (guard-git.sh, rule 7), not the checker's message: it proves the outer hook
+# refuses bulk modes before the checker runs, with or without --dry-run, in either order.
+expect "--dry-run --all is still denied: the outer hook refuses bulk modes even as a dry run" DENY "$FEAT" "git push --dry-run --all origin" "would also push protected branches"
+expect "--all --dry-run is denied too (either order)"         DENY  "$FEAT" "git push --all --dry-run origin" "would also push protected branches"
+expect "--mirror --dry-run is denied too"                     DENY  "$FEAT" "git push --mirror --dry-run origin" "would also push protected branches"
 expect "--all is denied on a feature branch"                  DENY  "$FEAT" "git push --all origin"
 expect "--mirror is denied on a feature branch"               DENY  "$FEAT" "git push --mirror origin"
 expect "--prune is denied"                                    DENY  "$FEAT" "git push --prune origin HEAD" "deletes"
