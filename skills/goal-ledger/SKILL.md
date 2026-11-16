@@ -11,7 +11,9 @@ The ledger is the only source of truth for completion. A completion report from 
 
 Resolve the plugin root from this skill's base directory (Claude Code shows "Base directory for this skill: ..." when the skill loads); the plugin root is two levels up from it (`<base>/../..`). Then run, quoting the path:
 
-`python "<plugin-root>/scripts/ledger.py" <subcommand> <repo> <TICKET> ...`
+`python3 "<plugin-root>/scripts/ledger.py" <subcommand> <repo> <TICKET> ...`
+
+It needs Python 3.9 or newer. Where `python3` is not installed (some Windows machines), use `python` or `py -3` instead.
 
 Refusals print `REFUSED: <why>` and exit 3. Do not work around a refusal; report it.
 
