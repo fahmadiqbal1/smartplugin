@@ -4,6 +4,10 @@ description: Establishes what an unfinished product should do and how far one ch
 argument-hint: "<product-id> <path to the local repository> [workflow to recover]"
 disable-model-invocation: true
 ---
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:c99524db993a3ed07dde2243cf498bae7d19c762bee380bcbcd4d20393d4aa26 -->
+
 
 Product, repository and workflow: $ARGUMENTS
 
@@ -13,7 +17,7 @@ The lead approves in plain language; you coordinate. `portfolio.py` holds the pr
 1. Your own model ID (from your system prompt) must be `claude-opus-5-5`. Otherwise tell the lead to run `/model opus` and stop.
 2. `portfolio.py status <product>`. No record: ask the lead for the product's display name and the client label, then `portfolio.py init <product> --name <name> --client <client>`. The first two lines of `status` give the product folder (`folder: ...`) and its marker (`canary: ...`); below, `<folder>` means that folder.
 3. `portfolio.py bind <product>`. Refused because this session already serves another product: tell the lead to start a new session, and stop.
-4. `<repo>` must be a Git repository (`git -C <repo> rev-parse --show-toplevel`). Otherwise stop.
+4. `<repo>` must be a Git repository (`git -C <repo> rev-parse --show-toplevel`). Otherwise stop. Read `git -C <repo> remote get-url origin`, normalize it with the same rules as `portfolio.py`, and compare it with the product's recorded destination repository. A mismatch: stop before assessment, evidence or audit work; require a lead-approved destination replacement (`portfolio.py destination ... --replace --approved-by <lead>`). If no destination exists, establish a lead-confirmed attachment first.
 5. Look for confidentiality instructions in `<repo>`: `AGENTS.md`, `CLAUDE.md`, or a confidentiality document under `docs/`. Read them first. They outrank this skill, and only the files they allow are read.
 
 ## Step 1: Leave unfinished work alone
@@ -46,7 +50,9 @@ Split the chosen workflow into steps `S1`, `S2`, and so on. For each step, decid
 - **missing**: nothing implements it;
 - **unverified**: nothing here shows either way.
 
-Evidence is a test run, a run of the app (the profile says how), or a file reference. Save each output verbatim under `<folder>/evidence/`, named with the step and the code revision (`git -C <repo> rev-parse --short HEAD`), for example `S2-3fa9c1e.txt`. Run only commands whose scripts you have read (Step 3).
+Record the full revision with `git -C <repo> rev-parse HEAD`. Run approved commands only in a clean separate copy outside the product repository, checked out at exactly that recorded revision. Verify the copy's HEAD and clean status before running; never copy uncommitted product changes into it. Direct all evidence output to `<folder>/evidence/`, outside both repositories. Step 1's unfinished-work check and the no-change rule still apply.
+
+Evidence is a test run, a run of the app (the profile says how), or a file reference. Save each output verbatim under `<folder>/evidence/`, named with the step and the code revision (the full recorded revision), for example `S2-3fa9c1e.txt`. Run only commands whose scripts you have read (Step 3).
 
 Assess only the chosen workflow. Anything else you notice goes on a list called "outside the selected workflow"; it never becomes a ticket here. If an existing Linear issue already covers a step, name it by key. Checkpoint, then `Next: audit`.
 
@@ -77,3 +83,6 @@ The lead reviews it. Checkpoint, then `Next: hand over`.
 - Linear not connected: skip the ticket lookup in Step 2 and say so; the rest runs on.
 - A command cannot run (no credentials, a script the lead has not cleared): record it as not run and mark the step unverified.
 - A model other than `claude-opus-5-5`: stop and ask the lead.
+
+
+<!-- /coderabbit-ai-generated:v1 -->

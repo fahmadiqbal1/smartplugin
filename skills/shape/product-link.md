@@ -1,3 +1,7 @@
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:07dadbc34992c6457da8d2d00e58bb600e84af6261f1cdb24bf2c613c79c8350 -->
+
 # Product link: create or attach, publish, reconcile, update
 
 Reference for `/shape` (and later `/onboard`). It is not a skill. It says how to tie a product to its repository and Linear project, and how to write tickets there without duplicates or unapproved writes. `portfolio.py <command>` means `python3 "<plugin root>/scripts/portfolio.py" <command>` (or `python` or `py -3`). The lock holder is this session: `portfolio.py` reads its id from `CLAUDE_CODE_SESSION_ID`, so `--holder` is not passed. Files the script reads back (listings, remote text, proposals) go in `<folder>/reads/`, where `<folder>` is the first line of `portfolio.py status <product>`; the script refuses files outside the product folder. Every Linear and GitHub write is recorded in the journal (`portfolio.py journal <product>`) before and after it happens.
@@ -11,9 +15,11 @@ The order is fixed.
 2. **Anything to create.** Record the intent: `portfolio.py intent <product> --linear-team <team> [--project-name <name>] [--repo-owner <owner> --repo-name <name> --visibility private|public]`. Show it to the lead: owner or account, Linear team, repository name and visibility, project name. On the lead's yes: `portfolio.py approve-intent <product> --approved-by <lead>`. Then `portfolio.py plan-creation <product>` and `portfolio.py lock <product>`. For each planned entry (repository, then project): `portfolio.py begin <product> <key>` (it prints the marker), the create, then `portfolio.py done <product> <key> --remote-id <id>`.
 3. **Repository.** `gh repo create <owner>/<name> --private --description "<one-line purpose> pipeline-id: <product>/repo"`. The remote id recorded is `https://github.com/<owner>/<name>`. Public visibility only when the approved intent says `public`; then drop `--private` and use `--public`.
 4. **Linear project.** `save_project` with `name`, `addTeams: [<team>]` and a `description` containing the line `pipeline-id: <product>/project`. The remote id is the project id the tool returns.
-5. **Read back and record.** Read both back (`gh repo view <owner>/<name> --json nameWithOwner,description,url`; `get_project`). Confirm the marker is in each description. `list_teams` gives the team id. Record `portfolio.py destination <product> --repo-remote <url> --linear-team-id <id> --project-id <id> --repo-how created|attached --project-how created|attached` with the verified values. Then `portfolio.py unlock <product>`.
+5. **Read back and record.** Read both back (`gh repo view <owner>/<name> --json nameWithOwner,description,url`; `get_project`). For each object recorded as `created`, confirm its marker is in its description. For `attached` objects, verify the repository owner/name/URL and Linear project/team IDs against the identities the lead confirmed; no pipeline marker is required. Set `--repo-how` and `--project-how` to the verified creation or attachment mode. `list_teams` gives the team id. Record `portfolio.py destination <product> --repo-remote <url> --linear-team-id <id> --project-id <id> --repo-how created|attached --project-how created|attached` with the verified values. Then `portfolio.py unlock <product>`.
 
 If a create returns an error saying nothing was created, or its outcome is unknown, handle it as in "Publishing a batch", step 5.
+
+Destination replacement changes publication ownership: resolve pending or unknown writes first. On an approved change of repository, team or project, `destination --replace` archives the old issue/link journal and ticket records with their destination. Reapprove and run `publish-plan` to create fresh entries for the new destination. Old completions remain in history and never count as new publication.
 
 ## Publishing a batch
 1. `portfolio.py approval-status <product> --milestone <M>` must print `APPROVAL MATCHES`. Then `portfolio.py lock <product>` and `portfolio.py publish-plan <product> --milestone <M>`.
@@ -42,3 +48,6 @@ An empty listing is not proof the create failed: a create can complete late or b
 - A second create after an unknown outcome, except by the three ways out above.
 - Adopting an object because its title matches.
 - Linear milestones, labels or project updates in the pilot: each would be a write the journal does not cover.
+
+
+<!-- /coderabbit-ai-generated:v1 -->

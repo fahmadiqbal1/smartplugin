@@ -4,6 +4,10 @@ description: Proves a milestone's approved workflow at a named revision in a nam
 argument-hint: "<product-id> <milestone>"
 disable-model-invocation: true
 ---
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:dd2073996a7441744a2106b9059848d36dd8f34fb1f27795ea9a5d7730b1ec6d -->
+
 
 Product and milestone: $ARGUMENTS
 
@@ -17,23 +21,27 @@ The lead approves in plain language; you coordinate. `portfolio.py` holds the pr
 5. `<folder>/milestones/<M>/batch.json` must exist.
 
 ## Step 1: Facts
-1. `portfolio.py journal <product>`. For each issue entry of `<M>`: read the ticket with `get_issue`, and its pull request with `gh pr list --search "<issue key>" --state all --json number,state,mergedAt,mergeCommit,isDraft,reviewDecision`. Record what you found: `portfolio.py ticket <product> <issue key> --status todo|in_progress|pr_open|pr_ready|merged|closed [--pr <n>] [--merge-sha <sha>]`.
-2. `git -C <repo> fetch origin`, then `git -C <repo> rev-parse origin/<base>`. Record it: `portfolio.py head <product> --revision <sha> --branch <base>`. That revision is `<rev>`.
+1. First run `git -C <repo> fetch origin`, then `git -C <repo> rev-parse origin/<base>`. Record it: `portfolio.py head <product> --revision <sha> --branch <base>`. That revision is `<rev>`.
+2. `portfolio.py journal <product>`. For each issue entry of `<M>`: read the ticket with `get_issue`, and its pull request with `gh pr list --search "<issue key>" --state all --json number,state,mergedAt,mergeCommit,isDraft,reviewDecision`. Before recording `merged`, require a merge commit SHA and verify `git -C <repo> merge-base --is-ancestor <merge-sha> <rev>` succeeds. If it does not, record the accurate non-integrated state (`pr_ready` for a merged PR awaiting inclusion); missing ancestry evidence never means merged. Record what you found: `portfolio.py ticket <product> <issue key> --status todo|in_progress|pr_open|pr_ready|merged|closed [--pr <n>] [--merge-sha <sha>]`.
 
 Checkpoint, then `Next: checks at <rev>`.
 
 ## Step 2: Checks at that revision
+Name the environment and its kind (`preview` or `production`) before collecting evidence. Verify its deployed revision through trusted deployment metadata or a version endpoint before running checks; require it to equal `<rev>`, and stop if it differs or cannot be verified.
+
 The checks run on exactly `<rev>`. Use the clone if it is clean and at `<rev>` (`git -C <repo> status --short` is empty, and `git -C <repo> rev-parse HEAD` equals `<rev>`). Otherwise ask the lead before creating a separate worktree at `<rev>`; create it only on a yes, and never in the product repository's own folder.
 
-Run the profile's full checks. Save the output verbatim to `<folder>/evidence/<M>-checks-<rev>.txt`. Record it: `portfolio.py checks <product> --milestone <M> --revision <rev> --result pass|fail --evidence <folder>/evidence/<M>-checks-<rev>.txt`. Checkpoint, then `Next: walk the workflow`.
+Choose a new run id `<run>` for every invocation and rerun (for example a UTC timestamp plus a random suffix), and a filesystem-safe environment label `<env>`. Never reuse an evidence path. Run the profile's full checks. Save the output verbatim to `<folder>/evidence/<M>-checks-<env>-<rev>-<run>.txt`. Record it: `portfolio.py checks <product> --milestone <M> --revision <rev> --result pass|fail --evidence <folder>/evidence/<M>-checks-<env>-<rev>-<run>.txt`. Repeat checks with fresh evidence and a corresponding checks record for each preview or production acceptance. Checkpoint, then `Next: walk the workflow`.
 
 ## Step 3: Walk the workflow
 Name the environment (for example `local`, or a preview URL) and its kind: `preview` or `production`. Use synthetic data only, unless the lead authorises real data for that environment.
 
-For every step in `batch.json` whose scope is `milestone`, run its `check`: a test, or the running app driven step by step. Save the evidence to `<folder>/evidence/<M>-<S>-<rev>.txt` (or a screenshot with the same name stem). Note pass or fail for each step. Checkpoint, then `Next: record`.
+Before running workflow checks or recording evidence, verify the environment's deployed revision through deployment metadata or a trusted version endpoint. It must equal `<rev>`; repository checks do not prove what the preview runs. If it differs or cannot be verified, stop and report the mismatch or missing evidence. Apply this to production too. The revision in every evidence filename must be the revision actually running.
+
+For every step in `batch.json` whose scope is `milestone`, run its `check`: a test, or the running app driven step by step. Save the evidence to `<folder>/evidence/<M>-<S>-<env>-<rev>-<run>.txt` (or a screenshot with the same name stem). Note pass or fail for each step. Checkpoint, then `Next: record`.
 
 ## Step 4: Record and report
-Run `portfolio.py accept <product> --milestone <M> --revision <rev> --environment <name> --env-kind preview|production --brief-version <N> --check <S>=pass|fail@<evidence path> ...`: one `--check` for every milestone step, and `--limitation "<text>"` for anything unresolved. `<N>` is the brief version in `batch.json`.
+Run `portfolio.py accept <product> --milestone <M> --revision <rev> --environment <name> --env-kind preview|production --brief-version <N> --check <S>=pass|fail@<evidence path> ...`: one `--check` for every milestone step, referencing the exact evidence file from this environment and run. A batch may have zero milestone-scoped steps; then omit `--check`. Checks for non-milestone steps remain forbidden. Use `--limitation "<text>"` for anything unresolved. `<N>` is the brief version in `batch.json`.
 
 Then run `portfolio.py state <product> --milestone <M>` and quote its output verbatim. Claim no state it does not print. A failed step: `portfolio.py next <product>` says what to do; quote it. Checkpoint, then `Next: later states, or the drafts`.
 
@@ -59,3 +67,15 @@ Draft two texts and show them to the lead: a Linear project update, and a client
 - Linear not connected: Step 1 cannot read tickets; stop and say so.
 - GitHub CLI not logged in: stop before the pull request lookup and give the login command.
 - A check cannot run (no environment, no credentials): record the step as `fail` with the reason in `--limitation`, and never as `pass`.
+
+<!-- coderabbit-ai-generated:v1 -->
+<!-- coderabbit-ai-generated-section:v1:dfb89cf38283f60749d975ed53a10e2420454fb0941baad288529e6c7dc46b36 -->
+<!-- coderabbit-ai-generated-section:v1:1b42e55fccb9f6616834e493333e46b0837d4dcd9766cf79015b30c2083f8606 -->
+<!-- coderabbit-ai-generated:v1 -->
+<!-- coderabbit-ai-generated-section:v1:05e1fae81f4e67319806d8b09b0db5c23c71987d09e0f49fc3edc8961b7b3949 -->
+<!-- /coderabbit-ai-generated:v1 -->
+<!-- /coderabbit-ai-generated:v1 -->
+<!-- /coderabbit-ai-generated:v1 -->
+
+
+<!-- /coderabbit-ai-generated:v1 -->
