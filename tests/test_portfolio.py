@@ -94,7 +94,8 @@ class PortfolioCase(unittest.TestCase):
     def write(self, rel, text, product=P):
         f = self.pdir_of(product) / rel
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(text, encoding="utf-8", newline="")
+        with open(f, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
         return f
 
     def data(self, product=P):
