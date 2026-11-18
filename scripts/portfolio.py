@@ -1023,15 +1023,18 @@ def replace_destination(a, pdir, data, old, new, who):
                 if src.is_file():
                     dst = resolve_in(pdir, pdir / "milestones" / e["milestone"] / "written" / f"replaced-{n}"
                                      / f"{e['draft']}.md", "archived written text")
-                    if os.path.lexists(dst):
-                        raise Refused(f"the archive path for {key} already exists; ask the lead")
-                    moves.append((key, src, dst))
-    # all checks passed: change things
+                    rel = os.path.relpath(str(dst), real(pdir)).replace(os.sep, "/")
+                    if os.path.lexists(dst) and not (dst.is_file() and file_sha(dst) == e["written_sha"]):
+                        raise Refused(f"archive path {rel} already holds a different text")
+                    moves.append((key, src, dst, rel))
+    # all checks passed: change things. The text is copied, never moved: the original stays at its recorded
+    # path until the record that no longer needs it is saved. A copy left by a save that failed is reused.
     if replan:
-        for key, src, dst in moves:
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(str(src), str(dst))
-            entries[key]["written_file"] = os.path.relpath(str(dst), real(pdir)).replace(os.sep, "/")
+        for key, src, dst, rel in moves:
+            if not dst.is_file():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(str(src), str(dst))
+            entries[key]["written_file"] = rel
         tickets = data.get("tickets") or {}
         for key in entries:
             rec["archived_journal"][key] = data["journal"].pop(key)
@@ -1970,6 +1973,8 @@ def verified_env(st, env, revision):
 def cmd_accept(a, pdir, data):
     mdir, batch = load_batch(pdir, a.milestone)
     rev, env = need_rev(a.revision), need_env(a.environment)
+    if a.env_kind == "production" and env.lower() == "local":
+        raise Refused("a production acceptance needs a deployed environment, not local")
     if a.brief_version < 1:
         raise Refused("--brief-version must be a positive number")
     required, given, problems = milestone_steps(batch), {}, []

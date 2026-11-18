@@ -2038,6 +2038,17 @@ class TestAccept(ProgressCase):
         self.ok(*base, *one("s1"), *one("s2"), *one("s3"))
         self.assertEqual(len(self.data()["milestones"][M]["acceptance"]), 1)
 
+    def test_accept_refuses_local_as_production(self):
+        self.finished()
+        for env in ("local", "Local", "LOCAL"):
+            with self.subTest(env=env):
+                self.refused("accept", P, *self.accept_args("r1", env, "production"),
+                             contains="a production acceptance needs a deployed environment, not local")
+                self.assertNotIn("acceptance", self.data()["milestones"][M])
+        self.accept(env="local", kind="preview")  # a local run is a preview acceptance
+        rec = self.data()["milestones"][M]["acceptance"][0]
+        self.assertEqual((rec["environment"], rec["env_kind"]), ("local", "preview"))
+
     def test_accept_records_failures_as_given(self):
         self.finished()
         self.accept(fails=("S2",))
@@ -2834,7 +2845,7 @@ class TestDestinationReplacement(ProgressCase):
         self.assertEqual(d["head"]["revision"], "r1")  # a project change leaves the repository's facts alone
         moved = self.pdir / "milestones" / M / "written" / "replaced-1" / "T1.md"
         self.assertTrue(moved.is_file())
-        self.assertFalse((self.pdir / "milestones" / M / "written" / "T1.md").exists())
+        self.assertTrue((self.pdir / "milestones" / M / "written" / "T1.md").is_file())  # copied, not moved
         archived = rec["archived_journal"][self.key("T1")]
         self.assertEqual(archived["written_sha"], sha(text))
         self.assertEqual(sha(moved.read_text(encoding="utf-8")), archived["written_sha"])
@@ -2845,6 +2856,54 @@ class TestDestinationReplacement(ProgressCase):
         self.assertEqual(self.state(self.key("T1")), "planned")
         self.assertIsNone(self.entry(self.key("T1"))["remote_id"])
         self.assertEqual(sha(moved.read_text(encoding="utf-8")), sha(text))
+
+    def written_T1(self, text):
+        self.published()
+        self.ok("written", P, self.key("T1"), "--file", str(self.stage("w-T1.md", text)))
+        return self.pdir / "milestones" / M / "written"
+
+    def test_replan_copies_written_text_and_keeps_the_original(self):
+        text = draft_text(P, M, "T1") + "what the pipeline wrote\n"
+        base = self.written_T1(text)
+        self.ok(*self.replace("--published", "replan"))
+        original, copy_ = base / "T1.md", base / "replaced-1" / "T1.md"
+        self.assertTrue(original.is_file())
+        self.assertTrue(copy_.is_file())
+        self.assertEqual(original.read_bytes(), copy_.read_bytes())
+        archived = self.data()["destination_history"][-1]["archived_journal"][self.key("T1")]
+        self.assertEqual(archived["written_file"], f"milestones/{M}/written/replaced-1/T1.md")
+        self.assertEqual(archived["written_sha"], sha(text))
+
+    def test_replan_retry_after_a_failed_save_links_the_archived_text(self):
+        text = draft_text(P, M, "T1") + "what the pipeline wrote\n"
+        base = self.written_T1(text)
+        before_replan = (self.pdir / "product.json").read_bytes()
+        self.ok(*self.replace("--published", "replan"))
+        # the save is what failed: the record is as it was, but the copy was already made
+        (self.pdir / "product.json").write_bytes(before_replan)
+        self.assertTrue((base / "T1.md").is_file())
+        self.assertTrue((base / "replaced-1" / "T1.md").is_file())
+        self.ok(*self.replace("--published", "replan"))
+        d = self.data()
+        archived = d["destination_history"][-1]["archived_journal"][self.key("T1")]
+        self.assertEqual(archived["written_file"], f"milestones/{M}/written/replaced-1/T1.md")
+        self.assertEqual(archived["written_sha"], sha(text))
+        self.assertEqual(d["destination"]["project_id"], "proj-2")
+        self.assertEqual((base / "T1.md").read_text(encoding="utf-8"), text)
+        self.assertEqual((base / "replaced-1" / "T1.md").read_text(encoding="utf-8"), text)
+
+    def test_replan_refuses_a_different_text_at_the_archive_path(self):
+        text = draft_text(P, M, "T1") + "what the pipeline wrote\n"
+        base = self.written_T1(text)
+        other = base / "replaced-1" / "T1.md"
+        other.parent.mkdir(parents=True)
+        other.write_text("someone else's text\n", encoding="utf-8")
+        before = self.data()
+        out = self.refused(*self.replace("--published", "replan"), contains="already holds a different text")
+        self.assertIn(f"milestones/{M}/written/replaced-1/T1.md", out)
+        self.assertEqual(self.data(), before)
+        self.assertEqual((base / "T1.md").read_text(encoding="utf-8"), text)
+        self.assertEqual(other.read_text(encoding="utf-8"), "someone else's text\n")
 
     def test_second_replan_does_not_reuse_the_archive_folder(self):
         self.published()

@@ -121,6 +121,21 @@ class SkillRules(unittest.TestCase):
         self.assertRegex(step, r"Exit 1[^.]*`--status in_progress` without `--merge-sha`")
         self.assertRegex(step, r"Any other exit[^.]*unverified")
 
+    def test_accept_local_rechecks_the_tracked_files_before_the_walkthrough(self):
+        step = part(read(ACCEPT), r"^## Step 3", r"^## ")
+        has_all(self, step, ["status --porcelain --untracked-files=no", "rev-parse HEAD"])
+        self.assertRegex(step, r"rev-parse HEAD[^.]*equals `<rev>`")
+        self.assertRegex(step, r"(?i)either fails, stop")
+        before(self, step, "status --porcelain --untracked-files=no", "For every step in `batch.json`")
+        before(self, step, "rev-parse HEAD", "For every step in `batch.json`")
+
+    def test_accept_local_is_only_ever_a_preview(self):
+        step = part(read(ACCEPT), r"^## Step 3", r"^## ")
+        has_all(self, step, ["`local` is always `--env-kind preview`",
+                             "A `production` acceptance never runs locally",
+                             "equal `<rev>`"])
+        before(self, step, "never runs locally", "deployment record")
+
     def test_accept_evidence_paths_contract(self):
         text = read(ACCEPT)
         step = part(text, r"^## Step 2", r"^## ")
