@@ -153,6 +153,24 @@ class SkillRules(unittest.TestCase):
         self.assertRegex(step, r"(?s)same two commands.{0,200}after each")
         self.assertRegex(step, r"(?s)after the walkthrough[^.]*\.[^.]*either fails[^.]*stop[^.]*nothing is recorded")
 
+    def test_accept_local_uses_a_fresh_checkout_and_its_own_app(self):
+        text = read(ACCEPT)
+        steps = part(text, r"^## Step 2", r"^## Step 4")
+        has_all(self, steps, ["a `local` run always uses a fresh checkout created for this run at `<rev>`",
+                              "scratch folder outside `<repo>`",
+                              "never the owner's clone",
+                              "the profile's install"])
+        # the owner's clone is no longer a local option; "if it is clean" survives only for deployed runs
+        self.assertNotIn("Use the clone if it is clean", steps)
+        self.assertRegex(steps, r"deployed environment[^.]*if it is clean")
+        before(self, steps, "fresh checkout created for this run", "if it is clean")
+        step3 = part(text, r"^## Step 3", r"^## ")
+        has_all(self, step3, ["Start the app under test from `<checkout>`",
+                              "run's evidence stays outside `<checkout>`"])
+        self.assertRegex(step3, r"(?s)already serves the address[^.]*stop and tell the lead[^.]*never reuse it")
+        before(self, step3, "already serves the address", "For every step in `batch.json`")
+        before(self, step3, "Start the app under test from `<checkout>`", "For every step in `batch.json`")
+
     def test_accept_evidence_paths_contract(self):
         text = read(ACCEPT)
         step = part(text, r"^## Step 2", r"^## ")
