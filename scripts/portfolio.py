@@ -998,6 +998,11 @@ def approval_diff(pdir, data, m):
         mdir, batch = load_batch(pdir, m)
         if batch_hash(pdir, mdir, batch) != appr["batch_sha"]:
             differs.append("batch")
+        elif any(clarity_status(pdir, data, m, mdir, d) != "CLEAR"
+                 for d in batch["drafts"] if not d.get("provisional_on")):
+            # The batch is byte-identical to the validated, approved one, so its drafts are well formed. A later
+            # verdict that is not CLEAR (or a stale one) means the approval no longer rests on a clear draft.
+            differs.append("clarity")
     except Refused:
         differs.append("batch")
     if dest_key(data.get("destination")) != dest_key(appr.get("destination")):
@@ -1232,6 +1237,15 @@ def cmd_publish_plan(a, pdir, data):
                     j[ek] = new_entry(ek, "link", m, d["id"], deps)
                     added = True
                 order.append(ek)
+    wanted = set(order)
+    for ek in sorted(j):
+        e = j[ek]
+        if (e.get("kind") in ("issue", "link") and e.get("milestone") == m and e.get("state") == "planned"
+                and ek not in wanted):
+            data.setdefault("journal_dropped", []).append(
+                {"key": ek, "entry": j.pop(ek), "time": now(), "reason": "not in the approved batch"})
+            print(f"DROPPED {ek} (not in the approved batch; nothing was written for it)", file=sys.stderr)
+            added = True
     for ek in dep_order(order, j):
         print(entry_line(j[ek]))
     return None if added else NOOP
@@ -1262,6 +1276,16 @@ def need_approval_for(pdir, data, e):
         intent_covers(data, e["kind"])
     else:
         check_approval(pdir, data, e["milestone"])
+        _, batch = load_batch(pdir, e["milestone"])
+        plain = {d["id"]: d for d in batch["drafts"] if not d.get("provisional_on")}
+        draft = plain.get(e["draft"])
+        if not draft:
+            raise Refused(f"{e['key']} is not part of the approved batch for {e['milestone']} "
+                          "(its draft was removed or is provisional)")
+        if e["kind"] == "link":
+            x = e["key"].split("/")[4]
+            if x not in (draft.get("depends") or []) or not (x in plain or ISSUE_RE.fullmatch(x)):
+                raise Refused(f"{e['key']}: {e['draft']} no longer depends on {x} in the approved batch")
 
 
 def cmd_begin(a, pdir, data):
@@ -1427,8 +1451,13 @@ def cmd_safe_repeat(a, pdir, data):
     need_state(e, "unknown")
     not_locked_by_other(pdir, h)
     mech = need_name(a.mechanism, "--mechanism")
-    if mech not in [m.get("name") for m in load_mechanisms()]:
+    named = [m for m in load_mechanisms() if m.get("name") == mech]
+    if not named:
         raise Refused(f"mechanism '{mech}' is not verified; run verify-mechanism with evidence first")
+    want = "github" if e["kind"] == "repo" else "linear"
+    if not any(m.get("provider") == want for m in named):
+        have = ", ".join(sorted({str(m.get("provider")) for m in named}))
+        raise Refused(f"mechanism '{mech}' is verified for {have}, not {want} (the provider of {e['key']})")
     need_approval_for(pdir, data, e)
     print_marker(data, e)
     e["attempts"] += 1
@@ -1588,6 +1617,13 @@ def issue_entries(data, m):
     return sorted(out, key=lambda e: draft_key(e.get("draft")))
 
 
+def active_issue_entries(data, m, batch):
+    """The issue entries of m whose draft is in the batch and not provisional: the work that counts now."""
+    plain = {d["id"] for d in batch.get("drafts") or []
+             if isinstance(d, dict) and isinstance(d.get("id"), str) and not d.get("provisional_on")}
+    return [e for e in issue_entries(data, m) if e.get("draft") in plain]
+
+
 def ticket_status(data, e):
     return ((data.get("tickets") or {}).get(e["key"]) or {}).get("status")
 
@@ -1673,8 +1709,8 @@ def implementation_reasons(data, m, batch, H):
     prov = sorted((d["id"] for d in drafts if d.get("provisional_on")), key=draft_key)
     if prov:
         reasons.append("provisional drafts remain: " + ", ".join(prov))
-    entries = {e["draft"]: e for e in issue_entries(data, m)}
-    for t in sorted({d["id"] for d in drafts if not d.get("provisional_on")} | set(entries), key=draft_key):
+    entries = {e["draft"]: e for e in active_issue_entries(data, m, batch)}
+    for t in sorted({d["id"] for d in drafts if not d.get("provisional_on")}, key=draft_key):
         e = entries.get(t)
         if not e:
             reasons.append(f"{t} has no issue entry")
@@ -2060,8 +2096,7 @@ def compute_next(pdir, data):
                         "approval-status prints APPROVAL MATCHES; take the lock before the first write",
                         "every approved draft has an issue entry in state done (journal)")
         bdrafts = {d["id"]: d for d in batch["drafts"]}
-        entries = [e for e in issue_entries(data, cur)
-                   if e["state"] == "done" and not (bdrafts.get(e["draft"]) or {}).get("provisional_on")]
+        entries = [e for e in active_issue_entries(data, cur, batch) if e["state"] == "done"]
 
         def desc(e):
             return f"{e['remote_id']} ({e['draft']})"
@@ -2100,7 +2135,7 @@ def compute_next(pdir, data):
                         "the investigation's findings are written to a file inside the product folder",
                         f"findings is recorded for {', '.join(xs)}")
         st = milestone_state(pdir, data, cur)
-        all_entries = issue_entries(data, cur)
+        all_entries = active_issue_entries(data, cur, batch)
         if not waiting and all(e["state"] == "done" and ticket_status(data, e) == "merged" for e in all_entries):
             current = [x for x in st["envs"] if not x["stale"]]
             if not any(not x["failed"] for x in current):

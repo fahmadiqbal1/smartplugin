@@ -1275,6 +1275,162 @@ class TestBeginDoneFailed(JournalCase):
         self.ok("lock", P, "--holder", "pub-b")
 
 
+class TestPublicationGate(JournalCase):
+    """The approval must still describe what is being published: clarity, batch membership, the provider."""
+
+    def without(self, *gone):
+        """The base batch with some drafts removed."""
+        b = base_batch()
+        b["drafts"] = [d for d in b["drafts"] if d["id"] not in gone]
+        return b
+
+    def reapprove(self, batch):
+        self.put_batch(batch)
+        self.ok("approve-batch", P, "--milestone", M, "--approved-by", LEAD)
+
+    def planned(self, batch=None, holder="pub-a"):
+        if batch:
+            self.put_batch(batch)
+        self.approve()
+        self.ok("lock", P, "--holder", holder)
+        self.ok("publish-plan", P, "--milestone", M)
+
+    def unknown(self, t, holder="pub-a"):
+        self.ok("begin", P, self.key(t), "--holder", holder)
+        self.ok("unknown", P, self.key(t), "--holder", holder, "--reason", "timeout; response lost")
+
+    def mechanism(self, name, provider):
+        evidence = self.tmp / f"{name}.txt"
+        evidence.write_text("same request sent twice; one object\n", encoding="utf-8")
+        self.ok("verify-mechanism", "--name", name, "--provider", provider, "--evidence", str(evidence),
+                "--by", LEAD)
+
+    # ---- T6: a later verdict
+
+    def test_a_later_unclear_verdict_stops_publication(self):
+        self.planned()
+        t1, t3 = self.key("T1"), self.key("T3")
+        self.unknown("T1")
+        self.mechanism("idem-l", "linear")
+        self.clear("T1", "NOT_ACTIONABLE")
+        self.refused("approval-status", P, "--milestone", M, contains="clarity")
+        self.refused("publish-plan", P, "--milestone", M, contains="clarity")
+        self.refused("begin", P, t3, "--holder", "pub-a", contains="clarity")
+        self.refused("safe-repeat", P, t1, "--mechanism", "idem-l", "--holder", "pub-a", contains="clarity")
+        self.assertEqual((self.state(t1), self.state(t3)), ("unknown", "planned"))
+        self.clear("T1")
+        self.assertIn("APPROVAL MATCHES", self.status()[1])
+
+    def test_unclear_provisional_draft_does_not_block_publication(self):
+        self.approve()
+        self.clear("T2", "NEEDS_CLARIFICATION")  # T2 is provisional on T0
+        self.assertIn("APPROVAL MATCHES", self.status()[1])
+
+    def test_status_survives_a_malformed_batch_after_approval(self):  # guard
+        self.approve()
+        b = base_batch()
+        b["drafts"] = "oops"
+        self.write(f"milestones/{M}/batch.json", json.dumps(b))
+        out = self.ok("status", P)
+        self.assertIn("does not match: batch", out)
+        self.assertNotIn("Traceback", out)
+
+    # ---- T7: batch membership
+
+    def test_begin_refuses_an_entry_whose_draft_left_the_batch(self):
+        self.planned()
+        self.reapprove(self.without("T3"))
+        self.refused("begin", P, self.key("T3"), "--holder", "pub-a", contains="not part of the approved batch")
+        self.assertEqual(self.state(self.key("T3")), "planned")
+
+    def test_begin_refuses_an_entry_whose_draft_became_provisional(self):
+        self.planned()
+        b = base_batch()
+        b["drafts"][0].update(depends=["T0"], provisional_on="T0")
+        b["drafts"][2]["unblocks"] = ["T2", "T1"]
+        self.reapprove(b)
+        self.refused("begin", P, self.key("T1"), "--holder", "pub-a", contains="not part of the approved batch")
+        self.assertEqual(self.state(self.key("T1")), "planned")
+
+    def test_begin_refuses_links_whose_dependency_left_the_batch(self):
+        self.planned(link_batch())
+        t1, t3 = self.key("T1"), self.key("T3")
+        self.assertEqual(self.do_entry(t1, "pub-a"), "done")
+        self.assertEqual(self.do_entry(t3, "pub-a"), "done")
+        b = link_batch()
+        b["drafts"][0]["depends"] = ["T3"]
+        self.reapprove(b)
+        self.refused("begin", P, f"{t1}/blocked-by/ABC-9", "--holder", "pub-a",
+                     contains="no longer depends on ABC-9")
+        b["drafts"][0]["depends"] = []
+        self.reapprove(b)
+        self.refused("begin", P, f"{t1}/blocked-by/T3", "--holder", "pub-a", contains="no longer depends on T3")
+        self.assertEqual(self.state(f"{t1}/blocked-by/T3"), "planned")
+
+    def test_safe_repeat_refuses_an_entry_that_left_the_batch(self):
+        self.planned()
+        t3 = self.key("T3")
+        self.unknown("T3")
+        self.mechanism("idem-l", "linear")
+        self.reapprove(self.without("T3"))
+        self.refused("safe-repeat", P, t3, "--mechanism", "idem-l", "--holder", "pub-a",
+                     contains="not part of the approved batch")
+        self.assertEqual(self.state(t3), "unknown")
+
+    def test_publish_plan_drops_and_saves_planned_entries_that_left_the_batch(self):
+        self.planned()
+        t3 = self.key("T3")
+        self.assertIn(t3, self.data()["journal"])
+        self.reapprove(self.without("T3"))
+        p = self.proc("publish-plan", P, "--milestone", M)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn("DROPPED", p.stdout)
+        self.assertIn(f"DROPPED {t3}", p.stderr)
+        d = self.data()
+        self.assertNotIn(t3, d["journal"])
+        self.assertEqual(d["journal_dropped"][0]["key"], t3)
+        self.assertEqual(d["journal_dropped"][0]["entry"]["state"], "planned")
+        self.assertEqual(d["audit"][-1]["command"], "publish-plan")
+        with self.subTest("a done entry is kept as history"):
+            self.reapprove(base_batch())
+            self.ok("publish-plan", P, "--milestone", M)
+            self.assertEqual(self.state(t3), "planned")
+            self.edit(lambda x: x["journal"][t3].update(state="done", remote_id="ABC-103"))
+            self.reapprove(self.without("T3"))
+            p = self.proc("publish-plan", P, "--milestone", M)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertNotIn("DROPPED", p.stderr)
+            self.assertEqual(self.state(t3), "done")
+            self.assertEqual(len(self.data()["journal_dropped"]), 1)
+
+    # ---- T8: the provider
+
+    def test_safe_repeat_needs_a_github_mechanism_for_a_repo(self):
+        self.intent_approved()
+        self.ok("plan-creation", P)
+        self.ok("lock", P, "--holder", "pub-a")
+        repo = f"{P}/repo"
+        self.ok("begin", P, repo, "--holder", "pub-a")
+        self.ok("unknown", P, repo, "--holder", "pub-a", "--reason", "timeout; response lost")
+        self.mechanism("idem-l", "linear")
+        self.refused("safe-repeat", P, repo, "--mechanism", "idem-l", "--holder", "pub-a", contains="github")
+        self.assertEqual(self.state(repo), "unknown")
+        self.mechanism("idem-g", "github")
+        self.ok("safe-repeat", P, repo, "--mechanism", "idem-g", "--holder", "pub-a")
+        self.assertEqual(self.state(repo), "pending")
+
+    def test_safe_repeat_needs_a_linear_mechanism_for_an_issue(self):
+        self.planned()
+        t3 = self.key("T3")
+        self.unknown("T3")
+        self.mechanism("idem-g", "github")
+        self.refused("safe-repeat", P, t3, "--mechanism", "idem-g", "--holder", "pub-a", contains="linear")
+        self.assertEqual(self.state(t3), "unknown")
+        self.mechanism("idem-l", "linear")
+        self.ok("safe-repeat", P, t3, "--mechanism", "idem-l", "--holder", "pub-a")
+        self.assertEqual(self.state(t3), "pending")
+
+
 class TestNewProduct(JournalCase):
     def test_new_product_created_through_intent_without_placeholders(self):
         repo_key, project_key = f"{P}/repo", f"{P}/project"
@@ -2447,6 +2603,23 @@ class TestProvisionalDrafts(ProgressCase):
         self.assertEqual(out[0], "Action: shape the next milestone (M2)")
         self.assertIn("drafts waiting on an investigation: T2 (on T0)", out[1])
         self.assertNotIn("accept-milestone", "".join(out))
+
+
+class TestRemovedIssues(ProgressCase):
+    def test_removed_done_issue_is_not_active_work(self):
+        self.published(flow_batch())
+        only_t1 = flow_batch()
+        only_t1["drafts"] = [dict(only_t1["drafts"][0], depends=[])]
+        self.approve_batch(only_t1)
+        self.ticket("T3", "in_progress")
+        out = self.next_lines()
+        self.assertEqual(out[0], "Action: /work ABC-101")  # the removed T3 is not offered
+        self.ticket("T1", "merged")
+        self.head("r1")
+        self.checks("r1")
+        out = self.state_out()
+        self.assertIn("implementation: complete at r1", out)
+        self.assertEqual(self.data()["tickets"][self.key("T3")]["status"], "in_progress")
 
 
 class TestNextWithoutABatch(PortfolioCase):
