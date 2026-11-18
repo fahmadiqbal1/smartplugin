@@ -2892,6 +2892,38 @@ class TestDestinationReplacement(ProgressCase):
         self.assertEqual((base / "T1.md").read_text(encoding="utf-8"), text)
         self.assertEqual((base / "replaced-1" / "T1.md").read_text(encoding="utf-8"), text)
 
+    def test_replan_copy_that_fails_midway_leaves_nothing_behind_and_a_retry_succeeds(self):
+        text = draft_text(P, M, "T1") + "what the pipeline wrote\n"
+        base = self.written_T1(text)
+        record = (self.pdir / "product.json").read_bytes()
+        mod = load_portfolio()
+
+        def half_then_fail(fsrc, fdst, *args):
+            fdst.write(fsrc.read(10))
+            raise OSError(28, "No space left on device")
+
+        def copyfile_half_then_fail(src, dst, *args, **kwargs):  # the same failure for a whole-file copy call
+            with open(src, "rb") as fsrc, open(dst, "wb") as fdst:
+                half_then_fail(fsrc, fdst)
+
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(mod.shutil, "copyfileobj", half_then_fail), \
+                mock.patch.object(mod.shutil, "copyfile", copyfile_half_then_fail), \
+                contextlib.redirect_stdout(out):
+            with self.assertRaises(OSError):
+                mod.main(self.replace("--published", "replan"))
+        archive = base / "replaced-1"
+        self.assertFalse((archive / "T1.md").exists())
+        self.assertEqual(list(archive.iterdir()) if archive.exists() else [], [])  # no temporary file either
+        self.assertEqual((self.pdir / "product.json").read_bytes(), record)
+        self.assertEqual((base / "T1.md").read_text(encoding="utf-8"), text)
+        self.ok(*self.replace("--published", "replan"))
+        archived = self.data()["destination_history"][-1]["archived_journal"][self.key("T1")]
+        self.assertEqual(archived["written_file"], f"milestones/{M}/written/replaced-1/T1.md")
+        self.assertEqual((archive / "T1.md").read_text(encoding="utf-8"), text)
+        self.assertEqual([p.name for p in archive.iterdir()], ["T1.md"])
+
     def test_replan_refuses_a_different_text_at_the_archive_path(self):
         text = draft_text(P, M, "T1") + "what the pipeline wrote\n"
         base = self.written_T1(text)

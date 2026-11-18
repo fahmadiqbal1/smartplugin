@@ -136,6 +136,23 @@ class SkillRules(unittest.TestCase):
                              "equal `<rev>`"])
         before(self, step, "never runs locally", "deployment record")
 
+    def test_accept_deployed_walkthrough_is_pinned_to_the_verified_deployment(self):
+        step = part(read(ACCEPT), r"^## Step 3", r"^## ")
+        has_all(self, step, ["For a deployed environment, preview or production",
+                             "pinned to the deployment whose revision was verified",
+                             "immutable deployment URL or id"])
+        self.assertRegex(step, r"(?s)offers none[^.]*before each milestone step")
+        self.assertRegex(step, r"(?s)before each milestone step[^.]*(before and after the walkthrough"
+                               r"|as well as before and after)")
+        self.assertRegex(step, r"(?s)differs from `<rev>` or cannot be made, stop[^.]*nothing is recorded")
+        before(self, step, "immutable deployment URL or id", "For every step in `batch.json`")
+
+    def test_accept_local_rechecks_after_each_step_and_after_the_walkthrough(self):
+        step = part(read(ACCEPT), r"^## Step 3", r"^## ")
+        self.assertRegex(step, r"(?s)after each milestone step's check and after the walkthrough")
+        self.assertRegex(step, r"(?s)same two commands.{0,200}after each")
+        self.assertRegex(step, r"(?s)after the walkthrough[^.]*\.[^.]*either fails[^.]*stop[^.]*nothing is recorded")
+
     def test_accept_evidence_paths_contract(self):
         text = read(ACCEPT)
         step = part(text, r"^## Step 2", r"^## ")

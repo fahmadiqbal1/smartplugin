@@ -980,6 +980,24 @@ def check_published_listing(pdir, a, entries):
                       "pipeline-id line: " + ", ".join(missing))
 
 
+def copy_into_place(src, dst):
+    """Copy src to dst so that dst only ever holds the whole text: the bytes go into an exclusively created
+    temporary file beside dst, and os.replace installs it once the copy has succeeded. The temporary file is
+    removed on any failure, so a retry never meets a half-written archive."""
+    tmp = dst.with_name(f"{dst.name}.{secrets.token_hex(6)}.tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o666)
+    try:
+        with os.fdopen(fd, "wb") as out, open(str(src), "rb") as fh:
+            shutil.copyfileobj(fh, out)
+        os.replace(str(tmp), str(dst))
+    except BaseException:
+        try:
+            os.remove(str(tmp))
+        except OSError:
+            pass
+        raise
+
+
 def replace_destination(a, pdir, data, old, new, who):
     """What a replaced destination does to the records that were made for the old one. The lead decides:
     published tickets are kept (verified in the new project) or planned again; progress is kept or reset.
@@ -1033,7 +1051,7 @@ def replace_destination(a, pdir, data, old, new, who):
         for key, src, dst, rel in moves:
             if not dst.is_file():
                 dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(str(src), str(dst))
+                copy_into_place(src, dst)
             entries[key]["written_file"] = rel
         tickets = data.get("tickets") or {}
         for key in entries:
