@@ -1,6 +1,6 @@
 ---
 name: ticket-gate
-description: Judges the ticket drafts written by /shape before they reach Linear: one clarity verdict per draft, plus whether each can be carried out in one pull request. Read-only. Started only by /shape.
+description: Judges the ticket drafts written by /shape before they reach Linear, with one clarity verdict per draft and whether each can be carried out in one pull request. Read-only. Started only by /shape.
 model: claude-opus-5-5
 effort: high
 tools: Read, Grep, Glob

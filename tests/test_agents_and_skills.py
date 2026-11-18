@@ -280,6 +280,23 @@ class AgentFiles(unittest.TestCase):
                 self.assertRegex(read(path), r"(?i)first (report )?line[^\n]*`model: ")
 
 
+class HeadersParseAsYaml(unittest.TestCase):
+    """Claude Code reads these headers as YAML. A plain (unquoted) value that holds ': ',
+    ' #', a trailing ':' or a leading indicator character does not parse, and the agent
+    or skill would not load."""
+
+    def test_new_headers_have_no_value_yaml_rejects(self):
+        for path in (GATE, SHAPER, SHAPE, ONBOARD, ACCEPT):
+            for key, value in frontmatter(path).items():
+                if not value or value[0] in "\"'":
+                    continue
+                with self.subTest(file=str(path.relative_to(ROOT)), key=key):
+                    self.assertNotIn(": ", value)
+                    self.assertNotIn(" #", value)
+                    self.assertFalse(value.endswith(":"), value)
+                    self.assertNotIn(value[0], "[]{}&*!|>%@`")
+
+
 class SkillFiles(unittest.TestCase):
     def test_shape_is_user_invoked_only(self):
         self.assertEqual(frontmatter(SHAPE).get("disable-model-invocation"), "true")
