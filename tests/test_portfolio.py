@@ -3132,7 +3132,7 @@ class TestRedirectedWrites(PortfolioCase):
                 return real_dt(2026, 1, 2, 3, 4, 5, tzinfo=mod.timezone.utc)
 
         src = self.tmp / "prompt.txt"
-        src.write_text("worker prompt\n", encoding="utf-8")
+        src.write_bytes(b"worker prompt\n")  # bytes, so Windows does not translate the newline
         leak = self.outside / "leak.txt"
         self.link(self.pdir / "context" / "worker-20260102T030405Z.txt", leak)
         out = io.StringIO()
@@ -3248,6 +3248,27 @@ class TestConcurrency(PortfolioCase):
         self.assertEqual(code, 3, out)
         self.assertIn("unreadable", out)
         self.assertFalse((self.outside / "never.json").exists())
+
+    def test_bind_never_opens_a_name_that_already_exists_even_as_a_dangling_link(self):
+        # Windows follows a dangling link when O_CREAT|O_EXCL opens it and creates the target; POSIX refuses with
+        # EEXIST. This stand-in opens the way Windows does, so the test proves the script checks the name first
+        # rather than relying on the platform's refusal.
+        f = self.root / "sessions" / "s1.json"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        never = self.outside / "never.json"
+        self.link(f, never)
+        mod = load_portfolio()
+        real_open = os.open
+
+        def follows_links(path, flags, *rest):
+            return real_open(os.path.realpath(str(path)), flags, *rest)
+
+        with mock.patch.object(mod, "session_bound", return_value=None), \
+                mock.patch.object(mod.os, "open", follows_links):
+            code, out = self.in_process(mod, ["bind", P, "--session", "s1"])
+        self.assertEqual(code, 3, out)
+        self.assertIn("unreadable", out)
+        self.assertFalse(never.exists())
 
     # ---- the transaction boundary
 

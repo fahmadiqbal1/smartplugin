@@ -397,6 +397,8 @@ def cmd_bind(a, pdir, data):
     f = session_file(sid)
     f.parent.mkdir(parents=True, exist_ok=True)
     try:  # exclusive: a binding made since the check above is never replaced
+        if os.path.lexists(f):  # a file or a link, even a dangling one; Windows would follow it and create its target
+            raise FileExistsError(str(f))
         fd = os.open(str(f), os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600)
     except FileExistsError:
         cur = read_binding(f)
