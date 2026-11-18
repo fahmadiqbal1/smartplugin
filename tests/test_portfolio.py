@@ -3,8 +3,11 @@
 Each test drives the real command line against temporary folders. HOME, USERPROFILE and both state roots
 point into the temporary folder, so nothing touches the real home folder. Synthetic data only.
 """
+import contextlib
 import copy
 import hashlib
+import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -12,8 +15,17 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "portfolio.py"
+
+
+def load_portfolio():
+    """The script as a module, for tests that need to drive main() in this process."""
+    spec = importlib.util.spec_from_file_location("portfolio_under_test", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 P = "acme-intake"
 OTHER = "acme-portal"
 M = "M1"
@@ -193,6 +205,24 @@ class TestGeneral(PortfolioCase):
             self.refused("init", P, "--name", "x", env=env, contains="ledger")
             self.refused("bound", "--session", "s1", env=env, contains="ledger")
         self.assertFalse(self.ledger.exists())
+
+    def test_ledger_root_inside_portfolio_root_refused(self):
+        for ledger in (self.root / P, self.root / "shared" / "state"):
+            env = dict(self.env, FAHMAD_PIPELINE_STATE=str(ledger))
+            self.refused("init", P, "--name", "x", env=env, contains="ledger")
+            self.refused("bound", "--session", "s1", env=env, contains="ledger")
+            self.assertFalse(ledger.exists(), ledger)
+
+    def test_ledger_root_alias_inside_portfolio_root_refused(self):
+        self.root.mkdir(parents=True)
+        alias = self.tmp / "alias"
+        try:
+            os.symlink(str(self.root), str(alias), target_is_directory=True)
+        except (OSError, NotImplementedError, AttributeError):
+            self.skipTest("symlinks not available")
+        env = dict(self.env, FAHMAD_PIPELINE_STATE=str(alias / "state"))
+        self.refused("init", P, "--name", "x", env=env, contains="ledger")
+        self.assertFalse((self.root / "state").exists())
 
     def test_default_roots_do_not_collide(self):
         env = {k: v for k, v in self.env.items() if k not in ("FAHMAD_PORTFOLIO_STATE", "FAHMAD_PIPELINE_STATE")}
@@ -572,6 +602,47 @@ class TestIntentAndDestination(PortfolioCase):
                      "--linear-team-id", "team-1", "--project-id", "proj-1", contains="repo_remote")
         self.refused("destination", P, "--repo-remote", "not a url", "--linear-team-id", "t", "--project-id", "p",
                      "--repo-how", "attached", "--project-how", "attached")
+
+    def test_audit_keeps_no_remote_credentials(self):
+        out = self.ok(*self.dest_args(repo="https://user:tok-secret-value@github.com/acme/acme-intake.git"))
+        self.assertIn("destination recorded", out)
+        for name in ("product.json", "product.md"):
+            self.assertNotIn("tok-secret-value", (self.pdir / name).read_text(encoding="utf-8"), name)
+        entry = self.data()["audit"][-1]
+        self.assertEqual(entry["command"], "destination")
+        self.assertEqual(entry["args"]["repo_remote"], REMOTE)
+
+    def test_remote_with_query_or_fragment_refused_without_echo(self):
+        self.ok(*self.dest_args())
+        for secret, tail in (("query-secret", "?token=query-secret"), ("frag-secret", "#frag-secret")):
+            url = "https://github.com/acme/acme-intake" + tail
+            with self.subTest(tail=tail):
+                out = self.refused(*self.dest_args(repo=url), "--replace", "--approved-by", LEAD)
+                self.assertNotIn(secret, out)
+                out = self.refused("check-destination", P, "--repo-remote", url, "--linear-team-id", "team-1",
+                                   "--project-id", "proj-1")
+                self.assertNotIn(secret, out)
+                self.assertNotIn(secret, (self.pdir / "product.json").read_text(encoding="utf-8"))
+
+    def test_scheme_less_remote_with_credentials_refused_without_echo(self):
+        secret = "tok-secret-value"
+        for url in (f"user:{secret}@github.com/o/r", f"{secret}@github.com/o/r.git"):
+            with self.subTest(url=url):
+                out = self.refused(*self.dest_args(repo=url), contains="remote URL")
+                self.assertNotIn(secret, out)
+                self.assertNotIn(secret, (self.pdir / "product.json").read_text(encoding="utf-8"))
+        self.ok(*self.dest_args(repo="git@github.com:o/r.git"))
+        self.assertEqual(self.data()["destination"]["repo_remote"], "https://github.com/o/r")
+        out = self.refused("check-destination", P, "--repo-remote", f"user:{secret}@github.com/o/r",
+                           "--linear-team-id", "team-1", "--project-id", "proj-1", contains="remote URL")
+        self.assertNotIn(secret, out)
+        self.assertNotIn(secret, (self.pdir / "product.json").read_text(encoding="utf-8"))
+
+    def test_unrecognisable_remote_is_refused_without_echo(self):
+        self.ok(*self.dest_args())
+        out = self.refused("check-destination", P, "--repo-remote", "tok-secret-value", "--linear-team-id", "t",
+                           "--project-id", "p", contains="remote URL")
+        self.assertNotIn("tok-secret-value", out)
 
     def test_check_destination_names_each_differing_field(self):
         self.refused("check-destination", P, "--repo-remote", REMOTE, "--linear-team-id", "t",
@@ -2000,8 +2071,17 @@ class TestBlockersAndAttempts(ProgressCase):
         self.attempt("a", "secret-looking input text")
         rec = self.data()["attempt_log"][0]
         self.assertEqual(rec["inputs_sha256"], hashlib.sha256(b"secret-looking input text").hexdigest())
-        self.assertNotIn("secret-looking", json.dumps(self.data()["attempt_log"]))
+        self.assertNotIn("secret-looking", json.dumps(self.data()))
         self.attempt("a", "i", "pass")
+
+    def test_audit_keeps_no_raw_inputs(self):
+        self.attempt("a", "secret-looking input text")
+        text = (self.pdir / "product.json").read_text(encoding="utf-8")
+        self.assertNotIn("secret-looking", text)
+        entry = self.data()["audit"][-1]
+        self.assertEqual(entry["command"], "attempt")
+        self.assertEqual(entry["args"]["inputs_sha256"], hashlib.sha256(b"secret-looking input text").hexdigest())
+        self.assertNotIn("inputs", entry["args"])
 
     def test_two_failures_same_inputs_stop_and_ask(self):
         self.published()
@@ -2469,6 +2549,89 @@ class TestStatus(ProgressCase):
             self.skipTest("symlinks not available")
         self.refused("checks", P, "--milestone", M, "--revision", "r1", "--result", "pass",
                      "--evidence", "evidence/link.txt", contains="outside")
+
+
+class TestRedirectedWrites(PortfolioCase):
+    """A link planted inside a product must never let a write, or a read of the record, leave the product."""
+
+    def setUp(self):
+        super().setUp()
+        self.init()
+        self.init(OTHER)
+        self.outside = self.tmp / "outside"
+        self.outside.mkdir()
+
+    def link(self, link, target, folder=False):
+        try:
+            os.symlink(str(target), str(link), target_is_directory=folder)
+        except (OSError, NotImplementedError, AttributeError):
+            self.skipTest("symlinks not available")
+
+    def redirect_folder(self, name):
+        """Replace P/<name> with a link to OTHER/<name>."""
+        (self.pdir / name).rmdir()
+        self.link(self.pdir / name, self.pdir_of(OTHER) / name, folder=True)
+        return self.pdir_of(OTHER) / name
+
+    def test_brief_into_a_redirected_briefs_folder_refused(self):
+        src = self.write("inputs/b.md", "# Brief\n")
+        target = self.redirect_folder("briefs")
+        self.refused("brief", P, "--file", str(src), contains="outside")
+        self.assertEqual(os.listdir(str(target)), [])
+        self.assertEqual(self.data()["briefs"], [])
+
+    def test_brief_onto_a_linked_brief_file_refused(self):
+        src = self.write("inputs/b.md", "# Brief\n")
+        leak = self.outside / "leak.md"
+        self.link(self.pdir / "briefs" / "brief-v1.md", leak)
+        self.refused("brief", P, "--file", str(src), contains="outside")
+        self.assertFalse(leak.exists())
+        self.assertEqual(self.data()["briefs"], [])
+
+    def test_context_into_a_redirected_context_folder_refused(self):
+        src = self.tmp / "prompt.txt"
+        src.write_text("worker prompt\n", encoding="utf-8")
+        target = self.redirect_folder("context")
+        self.refused("context-save", P, "--label", "worker", "--file", str(src), contains="outside")
+        self.assertEqual(os.listdir(str(target)), [])
+        self.assertEqual(self.data()["contexts"], [])
+
+    def test_context_onto_a_dangling_linked_name_never_writes_through(self):
+        mod = load_portfolio()
+        real_dt = mod.datetime
+
+        class FixedDatetime(real_dt):
+            @classmethod
+            def now(cls, tz=None):
+                return real_dt(2026, 1, 2, 3, 4, 5, tzinfo=mod.timezone.utc)
+
+        src = self.tmp / "prompt.txt"
+        src.write_text("worker prompt\n", encoding="utf-8")
+        leak = self.outside / "leak.txt"
+        self.link(self.pdir / "context" / "worker-20260102T030405Z.txt", leak)
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(mod, "datetime", FixedDatetime), \
+                contextlib.redirect_stdout(out):
+            code = mod.main(["context-save", P, "--label", "worker", "--file", str(src)])
+        self.assertIn(code, (0, 3), out.getvalue())
+        self.assertFalse(leak.exists())
+        if code == 0:  # the planted name is skipped and the text is kept under the next free name
+            self.assertIn("context saved: context/worker-20260102T030405Z-2.txt", out.getvalue())
+            self.assertEqual((self.pdir / "context" / "worker-20260102T030405Z-2.txt").read_bytes(), b"worker prompt\n")
+        self.assertFalse((self.pdir / "context" / "worker-20260102T030405Z.txt").is_file())
+
+    def test_linked_product_record_refused_for_readers_and_writers(self):
+        other_record = self.pdir_of(OTHER) / "product.json"
+        canary = self.data(OTHER)["canary"]
+        before = other_record.read_bytes()
+        (self.pdir / "product.json").unlink()
+        self.link(self.pdir / "product.json", other_record)
+        for args in (("status", P), ("head", P, "--revision", "r1")):
+            with self.subTest(args=args):
+                out = self.refused(*args, contains="outside")
+                self.assertNotIn(canary, out)
+        self.assertEqual(other_record.read_bytes(), before)
+        self.assertTrue((self.pdir / "product.json").is_symlink())
 
 
 class TestRepoMarkerReconcile(JournalCase):

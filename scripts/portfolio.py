@@ -82,6 +82,9 @@ def check_root():
     if is_inside(real(state_root()), real(ledger_root())):
         raise Refused("the portfolio state root is, or is inside, the ledger state root "
                       f"({ledger_root()}); set FAHMAD_PORTFOLIO_STATE to a different folder")
+    if is_inside(real(ledger_root()), real(state_root())):
+        raise Refused(f"the ledger state root ({ledger_root()}) is inside the portfolio state root "
+                      f"({state_root()}); set FAHMAD_PIPELINE_STATE or FAHMAD_PORTFOLIO_STATE to separate folders")
 
 
 def product_dir(product):
@@ -136,10 +139,16 @@ def write_text(path, text):
     os.replace(tmp, path)
 
 
-def load(pdir):
-    f = pdir / "product.json"
+def record_file(pdir):
+    """The product record, resolved inside the product folder (a linked product.json is refused)."""
+    f = resolve_in(pdir, pdir / "product.json", "product record")
     if not f.is_file():
         raise Refused(f"product {pdir.name} is not initialised (run init first)")
+    return f
+
+
+def load(pdir):
+    f = record_file(pdir)
     try:
         data = json.loads(f.read_text(encoding="utf-8"))
     except ValueError:
@@ -157,7 +166,16 @@ def audit(data, command, args):
 
 
 def vars_of(a):
-    return {k: v for k, v in vars(a).items() if k not in ("func", "cmd")}
+    """The arguments as kept in the audit: no raw inputs text, and no credentials in a repository URL."""
+    values = {k: v for k, v in vars(a).items() if k not in ("func", "cmd")}
+    if "inputs" in values:
+        values["inputs_sha256"] = hashlib.sha256(values.pop("inputs").encode("utf-8")).hexdigest()
+    if "repo_remote" in values:
+        try:
+            values["repo_remote"] = norm_remote(values["repo_remote"])
+        except Refused:
+            values["repo_remote"] = "(not a recognisable remote URL; not stored)"
+    return values
 
 
 def ms(data, m):
@@ -376,10 +394,11 @@ def cmd_context_save(a, pdir, data):
             raise Refused(f"the text contains the marker of product {other}; it must not reach this product's worker")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     name, n = f"{a.label}-{stamp}.txt", 1
-    while (pdir / "context" / name).exists():
+    while os.path.lexists(pdir / "context" / name):  # a dangling link is not free either
         n += 1
         name = f"{a.label}-{stamp}-{n}.txt"
-    (pdir / "context" / name).write_bytes(raw)
+    dest = resolve_in(pdir, pdir / "context" / name, "context destination")
+    dest.write_bytes(raw)
     data.setdefault("contexts", []).append({"label": a.label, "file": f"context/{name}",
                                             "sha256": sha_bytes(raw), "time": now()})
     print(f"context saved: context/{name}")
@@ -428,7 +447,8 @@ def cmd_brief(a, pdir, data):
     if briefs and briefs[-1]["sha256"] == sha:
         raise Refused(f"same content as brief v{briefs[-1]['version']}; nothing new to record")
     n = len(briefs) + 1
-    brief_file(pdir, n).write_bytes(raw)
+    dest = resolve_in(pdir, brief_file(pdir, n), "brief destination")
+    dest.write_bytes(raw)
     briefs.append({"version": n, "sha256": sha, "time": now()})
     print(f"brief v{n}")
 
@@ -710,23 +730,27 @@ def cmd_clarity(a, pdir, data):
 
 def norm_remote(url):
     u = (url or "").strip()
+    if "?" in u or "#" in u:  # query strings and fragments can carry tokens; none is echoed or kept
+        raise Refused("--repo-remote is not a recognisable remote URL (it must have no query string or fragment)")
     scp = re.fullmatch(r"(?:[^@/\s]+@)?([^:/\s]+):(?!//)/?([^\s]+)", u)
     if scp:
         scheme, host, port, path = "https", scp.group(1), None, scp.group(2)
     else:
         m = re.fullmatch(r"([A-Za-z][A-Za-z0-9+.-]*)://(?:[^/@\s]*@)?([^/:\s]+)(?::([0-9]+))?(/[^\s]*)?", u)
         if not m:
-            raise Refused(f"'{url}' is not a recognisable remote URL")
+            raise Refused("--repo-remote is not a recognisable remote URL")
         scheme, host, port, path = m.group(1).lower(), m.group(2), m.group(3), m.group(4) or ""
         if scheme in ("ssh", "git", "git+ssh", "ssh+git"):
             scheme, port = "https", None
         elif scheme not in ("http", "https"):
-            raise Refused(f"remote URL scheme '{scheme}' is not supported")
+            raise Refused("--repo-remote has a URL scheme that is not supported (use https or ssh)")
     path = path.strip("/")
     if path.endswith(".git"):
         path = path[:-4].rstrip("/")
     if not path:
-        raise Refused(f"'{url}' names no repository path")
+        raise Refused("--repo-remote names no repository path")
+    if "@" in path:  # credentials without a scheme (user:token@host/path) land in the path
+        raise Refused("--repo-remote is not a recognisable remote URL (the path must not contain '@')")
     return f"{scheme}://{host.lower()}" + (f":{port}" if port else "") + "/" + path
 
 
