@@ -4,10 +4,6 @@ description: Turns an idea, a client's message or an /onboard audit into an appr
 argument-hint: "<product-id> [idea text or path to a client message or audit]"
 disable-model-invocation: true
 ---
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:8cbfe53453df235614500e9c7079153ec0751045f75ad2be355626e25d6b24f9 -->
-
 
 Product and input: $ARGUMENTS
 
@@ -75,7 +71,7 @@ Each draft file contains the line `pipeline-id: <product>/<M>/<T>` exactly once,
 ## Step 4: Clarity
 1. Write the prompt for `ticket-gate` to a temporary file and run `portfolio.py context-save <product> --label ticket-gate --file <tmp>`. Start `ticket-gate` without a model parameter, with the paths of the approved brief, `batch.json`, every draft and the repository profile. Its first line must be `model: claude-opus-5-5`; any other model: stop and ask.
 2. Record each verdict: `portfolio.py clarity <product> --milestone <M> --draft <T> --verdict CLEAR|NEEDS_CLARIFICATION|NOT_ACTIONABLE --reason "<text>"`.
-3. NEEDS CLARIFICATION: present the gate's questions and proposed best guess to the lead. Obtain the lead's decision and record it before any rewrite: `portfolio.py clarity <product> --milestone <M> --draft <T> --verdict NEEDS_CLARIFICATION --reason "<questions and lead decision>" --decided-by <lead>`. Only then may `product-shaper` rewrite that draft (task 3, that draft only) using the recorded decision, followed by another gate review. Never rewrite on the gate's guess without this approval. Allow two rounds; unresolved questions then remain an open decision for the lead.
+3. NEEDS CLARIFICATION: `product-shaper` rewrites that draft (task 3, that draft only) and the gate judges it again. Two rounds. After that the draft is an open decision for the lead: show the questions, and record the lead's decision with `--decided-by <lead>`.
 4. NOT ACTIONABLE: show the reason to the lead; the draft is removed or rewritten only on the lead's word.
 5. A draft with `provisional_on` is judged after its investigation's findings (see "Investigations"). Checkpoint, then `Next: destination`.
 
@@ -114,6 +110,3 @@ When an investigation ticket is finished, record its findings: `portfolio.py fin
 - Linear not connected: Steps 1 to 4 need no Linear tool and run on. Step 5 reads Linear (the project lookup), so stop there and say so; nothing is written anywhere in Linear before Step 7.
 - GitHub CLI not logged in: stop before any repository lookup or creation and give the login command.
 - A model other than `claude-opus-5-5` reported by an agent: stop and ask the lead.
-
-
-<!-- /coderabbit-ai-generated:v1 -->

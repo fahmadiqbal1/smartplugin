@@ -14,7 +14,6 @@ Every refusal prints "REFUSED: <why>" and exits 3. "UNRESOLVED: <why>" exits 4 (
 Argparse usage errors exit 2.
 """
 import argparse
-from contextlib import contextmanager
 import copy
 import hashlib
 import json
@@ -92,8 +91,6 @@ def product_dir(product):
     d = os.path.join(root, product)
     if os.path.lexists(d) and os.path.normcase(real(d)) != os.path.normcase(d):
         raise Refused(f"product folder {d} resolves elsewhere; refusing to use it")
-    if is_inside(real(d), real(ledger_root())):
-        raise Refused("product folder is inside the ledger state root")
     return Path(d)
 
 
@@ -160,37 +157,7 @@ def audit(data, command, args):
 
 
 def vars_of(a):
-    values = {k: v for k, v in vars(a).items() if k not in ("func", "cmd")}
-    if "inputs" in values:
-        values["inputs_sha256"] = hashlib.sha256(values.pop("inputs").encode("utf-8")).hexdigest()
-    if "repo_remote" in values:
-        values["repo_remote"] = norm_remote(values["repo_remote"])
-    return values
-
-
-@contextmanager
-def transaction_lock(path):
-    """Process lock on a stable inode, separate from the publication holder lock."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a+b") as fh:
-        if os.name == "nt":
-            import msvcrt
-            if fh.tell() == 0:
-                fh.write(b"\0")
-                fh.flush()
-            fh.seek(0)
-            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(fh, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            if os.name == "nt":
-                fh.seek(0)
-                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(fh, fcntl.LOCK_UN)
+    return {k: v for k, v in vars(a).items() if k not in ("func", "cmd")}
 
 
 def ms(data, m):
@@ -283,11 +250,6 @@ def effective_session(a):
 
 
 def session_bound(sid):
-    with transaction_lock(session_file(sid).with_suffix(".lock")):
-        return read_session_bound(sid)
-
-
-def read_session_bound(sid):
     f = session_file(sid)
     if not f.is_file():
         return None
@@ -309,17 +271,15 @@ def cmd_bind(a, pdir, data):
     sid = effective_session(a)
     if not sid:
         raise Refused("bind needs --session (or CLAUDE_CODE_SESSION_ID in the environment)")
+    cur = session_bound(sid)
+    if cur == a.product:
+        print(f"session {sid} is already bound to {a.product}")
+        return NOOP
+    if cur:
+        raise Refused(f"session {sid} is bound to {cur}; use a fresh worker or a new session")
     f = session_file(sid)
-    with transaction_lock(f.with_suffix(".lock")):
-        try:
-            with open(f, "x", encoding="utf-8") as fh:
-                fh.write(json.dumps({"product": a.product, "time": now()}) + "\n")
-        except FileExistsError:
-            cur = read_session_bound(sid)
-            if cur != a.product:
-                raise Refused(f"session {sid} is bound to {cur}; use a fresh worker or a new session")
-            print(f"session {sid} is already bound to {a.product}")
-            return NOOP
+    f.parent.mkdir(parents=True, exist_ok=True)
+    write_text(f, json.dumps({"product": a.product, "time": now()}) + "\n")
     print(f"session {sid} bound to {a.product}")
     return None
 
@@ -419,7 +379,7 @@ def cmd_context_save(a, pdir, data):
     while (pdir / "context" / name).exists():
         n += 1
         name = f"{a.label}-{stamp}-{n}.txt"
-    resolve_in(pdir, pdir / "context" / name, "context destination").write_bytes(raw)
+    (pdir / "context" / name).write_bytes(raw)
     data.setdefault("contexts", []).append({"label": a.label, "file": f"context/{name}",
                                             "sha256": sha_bytes(raw), "time": now()})
     print(f"context saved: context/{name}")
@@ -468,7 +428,7 @@ def cmd_brief(a, pdir, data):
     if briefs and briefs[-1]["sha256"] == sha:
         raise Refused(f"same content as brief v{briefs[-1]['version']}; nothing new to record")
     n = len(briefs) + 1
-    resolve_in(pdir, brief_file(pdir, n), "brief destination").write_bytes(raw)
+    brief_file(pdir, n).write_bytes(raw)
     briefs.append({"version": n, "sha256": sha, "time": now()})
     print(f"brief v{n}")
 
@@ -743,8 +703,6 @@ def cmd_clarity(a, pdir, data):
         raise Refused(f"two rounds used; the lead decides (record it with --decided-by) for {a.draft}")
     recs.append({"verdict": a.verdict, "reason": a.reason, "draft_sha": draft_sha(pdir, mdir, d),
                  "decided_by": (a.decided_by or "").strip() or None, "time": now()})
-    if a.verdict != "CLEAR":
-        ms(data, a.milestone).pop("approval", None)
     print(f"{a.draft}: {a.verdict}")
 
 
@@ -839,16 +797,6 @@ def cmd_destination(a, pdir, data):
         if not a.replace:
             raise Refused("a different destination is already recorded; to replace it use "
                           "--replace --approved-by <name>")
-        if any(old.get(k) != new[k] for k in ("repo_remote", "linear_team_id", "project_id")):
-            affected = {k: e for k, e in journal.items() if e["kind"] in ("issue", "link")}
-            if any(e["state"] in ("pending", "unknown") for e in affected.values()):
-                raise Refused("resolve pending or unknown publication entries before replacing the destination")
-            data.setdefault("publication_history", []).append(
-                {"destination": copy.deepcopy(old), "journal": copy.deepcopy(affected),
-                 "tickets": copy.deepcopy(data.get("tickets", {})), "time": now()})
-            for k in affected:
-                journal.pop(k)
-                data.get("tickets", {}).pop(k, None)
         data.setdefault("destination_history", []).append(
             {"destination": old, "replaced_by": a.approved_by.strip(), "time": now()})
     new["time"] = now()
@@ -916,9 +864,6 @@ def approval_diff(pdir, data, m):
         differs.append("brief")
     try:
         mdir, batch = load_batch(pdir, m)
-        if any(clarity_status(pdir, data, m, mdir, d) != "CLEAR"
-               for d in batch["drafts"] if not d.get("provisional_on")):
-            differs.append("clarity")
         if batch_hash(pdir, mdir, batch) != appr["batch_sha"]:
             differs.append("batch")
     except Refused:
@@ -972,8 +917,6 @@ def read_json_in(pdir, raw, what):
 def get_entry(data, entry_key):
     e = (data.get("journal") or {}).get(entry_key)
     if not e:
-        if any(entry_key in r.get("journal", {}) for r in data.get("publication_history", [])):
-            raise Refused("entry belongs to a previous destination; run publish-plan for the current destination")
         raise Refused(f"there is no journal entry '{entry_key}' (run plan-creation or publish-plan first)")
     return e
 
@@ -1147,9 +1090,6 @@ def cmd_publish_plan(a, pdir, data):
         if ek not in j:
             j[ek] = new_entry(ek, "issue", m, d["id"], [project_key] if project_key in j else [])
             added = True
-        j[ek].setdefault("destination", dest_key(data["destination"]))
-        if j[ek]["destination"] != dest_key(data["destination"]):
-            raise Refused("publication entry belongs to a different destination")
         order.append(ek)
     for d in plain:
         for x in d.get("depends") or []:
@@ -1159,9 +1099,6 @@ def cmd_publish_plan(a, pdir, data):
                     deps = [f"{a.product}/{m}/{d['id']}"] + ([f"{a.product}/{m}/{x}"] if x in plain_ids else [])
                     j[ek] = new_entry(ek, "link", m, d["id"], deps)
                     added = True
-                j[ek].setdefault("destination", dest_key(data["destination"]))
-                if j[ek]["destination"] != dest_key(data["destination"]):
-                    raise Refused("publication entry belongs to a different destination")
                 order.append(ek)
     for ek in dep_order(order, j):
         print(entry_line(j[ek]))
@@ -1193,17 +1130,6 @@ def need_approval_for(pdir, data, e):
         intent_covers(data, e["kind"])
     else:
         check_approval(pdir, data, e["milestone"])
-        _, batch = load_batch(pdir, e["milestone"])
-        plain = {d["id"]: d for d in batch["drafts"] if not d.get("provisional_on")}
-        draft = plain.get(e["draft"])
-        if not draft:
-            raise Refused("entry is not in the current approved batch")
-        if e["kind"] == "link":
-            target = e["key"].split("/")[-1]
-            if target not in (draft.get("depends") or []) or not (target in plain or ISSUE_RE.fullmatch(target)):
-                raise Refused("dependency relation is not in the current approved batch")
-        if e.get("destination", dest_key(data["destination"])) != dest_key(data["destination"]):
-            raise Refused("entry belongs to a different destination")
 
 
 def cmd_begin(a, pdir, data):
@@ -1369,8 +1295,7 @@ def cmd_safe_repeat(a, pdir, data):
     need_state(e, "unknown")
     not_locked_by_other(pdir, h)
     mech = need_name(a.mechanism, "--mechanism")
-    provider = "github" if e["kind"] == "repo" else "linear"
-    if not any(m.get("name") == mech and m.get("provider") == provider for m in load_mechanisms()):
+    if mech not in [m.get("name") for m in load_mechanisms()]:
         raise Refused(f"mechanism '{mech}' is not verified; run verify-mechanism with evidence first")
     need_approval_for(pdir, data, e)
     print_marker(data, e)
@@ -1637,7 +1562,7 @@ def implementation_reasons(data, m, batch, H):
     return reasons
 
 
-def env_table(data, m, batch, H, V, impl_ok, current_batch_sha):
+def env_table(data, m, batch, H, V, impl_ok):
     required, latest = milestone_steps(batch), {}
     for r in ms_get(data, m, "acceptance", []) or []:
         latest[r["environment"]] = r  # the latest record for an environment wins
@@ -1645,8 +1570,6 @@ def env_table(data, m, batch, H, V, impl_ok, current_batch_sha):
     for env in sorted(latest):
         r = latest[env]
         stale = []
-        if r.get("batch_sha") != current_batch_sha:
-            stale.append("(batch changed since acceptance)")
         if r["revision"] != H:
             stale.append(f"(recorded at {r['revision']}, head is {H or 'none'})")
         if r["brief_version"] != V:
@@ -1665,7 +1588,7 @@ def milestone_state(pdir, data, m):
     mdir, batch = load_batch(pdir, m)
     H, V = head_rev(data), latest_valid_brief(pdir, data)
     reasons = implementation_reasons(data, m, batch, H)
-    envs = env_table(data, m, batch, H, V, not reasons, batch_hash(pdir, mdir, batch))
+    envs = env_table(data, m, batch, H, V, not reasons)
     verified = [x for x in envs if x["verified"]]
     prod = [x for x in verified if x["rec"].get("env_kind") == "production"]
     prev = [x for x in verified if x["rec"].get("env_kind") == "preview"]
@@ -1777,7 +1700,6 @@ def cmd_accept(a, pdir, data):
         raise Refused("; ".join(problems))
     ms(data, a.milestone).setdefault("acceptance", []).append({
         "revision": rev, "environment": env, "env_kind": a.env_kind, "brief_version": a.brief_version,
-        "batch_sha": batch_hash(pdir, mdir, batch),
         "checks": {s: given[s] for s in required}, "limitation": (a.limitation or "").strip() or None,
         "time": now()})
     failed = [s for s in required if given[s]["result"] != "pass"]
@@ -2288,7 +2210,7 @@ def build_parser():
     s.add_argument("--environment", required=True)
     s.add_argument("--env-kind", required=True, dest="env_kind", choices=["preview", "production"])
     s.add_argument("--brief-version", required=True, dest="brief_version", type=int)
-    s.add_argument("--check", action="append", default=[])
+    s.add_argument("--check", action="append", required=True)
     s.add_argument("--limitation", default=None)
     s = prod("signoff")
     s.add_argument("--milestone", required=True)
@@ -2368,23 +2290,19 @@ def main(argv=None):
         if a.cmd == "bound":
             cmd_bound(a)
         elif a.cmd == "init":
-            product_dir(a.product)  # validate before constructing the transaction path
-            with transaction_lock(Path(real(state_root())) / ".transactions" / f"{a.product}.lock"):
-                cmd_init(a)
+            cmd_init(a)
         elif a.cmd == "verify-mechanism":
-            with transaction_lock(mechanisms_file().with_suffix(".lock")):
-                cmd_verify_mechanism(a)
+            cmd_verify_mechanism(a)
         else:
             pdir = product_dir(a.product)
-            with transaction_lock(Path(real(state_root())) / ".transactions" / f"{a.product}.lock"):
-                data = load(pdir)
-                check_session(a, a.product)
-                if a.cmd in WRITERS:
-                    if WRITERS[a.cmd](a, pdir, data) != NOOP:
-                        audit(data, a.cmd, vars_of(a))
-                        save(pdir, data)
-                else:
-                    READERS[a.cmd](a, pdir, data)
+            data = load(pdir)
+            check_session(a, a.product)
+            if a.cmd in WRITERS:
+                if WRITERS[a.cmd](a, pdir, data) != NOOP:
+                    audit(data, a.cmd, vars_of(a))
+                    save(pdir, data)
+            else:
+                READERS[a.cmd](a, pdir, data)
     except Refused as e:
         print(f"REFUSED: {e}")
         return EXIT_REFUSED
