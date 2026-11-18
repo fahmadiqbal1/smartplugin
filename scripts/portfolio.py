@@ -674,6 +674,8 @@ def check_batch(pdir, data, m, mdir, batch):
     if not isinstance(steps, list):
         out.append("steps must be a list")
         steps = []
+    if not any(isinstance(s, dict) and s.get("scope") == "milestone" for s in steps):
+        out.append("the batch has no milestone step; a milestone needs at least one workflow step to accept")
     if not isinstance(drafts, list):
         out.append("drafts must be a list")
         drafts = []
@@ -1841,7 +1843,8 @@ def implementation_reasons(data, m, batch, H):
     return reasons
 
 
-def env_table(data, m, batch, H, V, impl_ok):
+def env_table(data, m, batch, H, V, impl_ok, B):
+    """B is the hash of the batch as it is now; a record without it, or with another, is stale."""
     required, latest = milestone_steps(batch), {}
     for r in ms_get(data, m, "acceptance", []) or []:
         latest[r["environment"]] = r  # the latest record for an environment wins
@@ -1853,6 +1856,8 @@ def env_table(data, m, batch, H, V, impl_ok):
             stale.append(f"(recorded at {r['revision']}, head is {H or 'none'})")
         if r["brief_version"] != V:
             stale.append(f"(brief v{r['brief_version']}, current v{V if V else 'none'})")
+        if r.get("batch_sha") != B:
+            stale.append("(batch changed since this acceptance)")
         failed = [s for s in required if ((r.get("checks") or {}).get(s) or {}).get("result") != "pass"]
         out.append({"env": env, "rec": r, "stale": stale, "failed": failed,
                     "verified": not stale and not failed and impl_ok})
@@ -1867,21 +1872,27 @@ def milestone_state(pdir, data, m):
     mdir, batch = load_batch(pdir, m)
     H, V = head_rev(data), latest_valid_brief(pdir, data)
     reasons = implementation_reasons(data, m, batch, H)
-    envs = env_table(data, m, batch, H, V, not reasons)
+    envs = env_table(data, m, batch, H, V, not reasons, batch_hash(pdir, mdir, batch))
     verified = [x for x in envs if x["verified"]]
     prod = [x for x in verified if x["rec"].get("env_kind") == "production"]
     prev = [x for x in verified if x["rec"].get("env_kind") == "preview"]
+    # Later records count only for the acceptance (or operational record) they name; older ones have no id.
     operational = None
     for x in prod:
         for o in ms_get(data, m, "operational", []) or []:
-            if o["environment"] == x["env"] and o["revision"] == x["rec"]["revision"]:
+            if (o["environment"] == x["env"] and o["revision"] == x["rec"]["revision"]
+                    and o.get("acceptance") and o.get("acceptance") == x["rec"].get("id")):
                 operational = (x["env"], o)
     signoffs = [s for s in ms_get(data, m, "signoffs", []) or []
-                if any(x["env"] == s["environment"] and x["rec"]["revision"] == s["revision"] for x in verified)]
-    outcomes = ms_get(data, m, "outcomes", []) or []
+                if any(x["env"] == s["environment"] and x["rec"]["revision"] == s["revision"]
+                       and s.get("acceptance") and s.get("acceptance") == x["rec"].get("id") for x in verified)]
+    outcome = None
+    if operational and operational[1].get("id"):
+        for o in ms_get(data, m, "outcomes", []) or []:
+            if o.get("operational") == operational[1]["id"]:
+                outcome = o
     return {"head": H, "brief": V, "reasons": reasons, "impl": not reasons, "envs": envs, "prod": prod,
-            "prev": prev, "operational": operational, "signoffs": signoffs,
-            "outcome": outcomes[-1] if operational and outcomes else None}
+            "prev": prev, "operational": operational, "signoffs": signoffs, "outcome": outcome}
 
 
 def summary_text(st, data):
@@ -1977,8 +1988,10 @@ def cmd_accept(a, pdir, data):
         problems.append("missing checks for: " + ", ".join(missing))
     if problems:
         raise Refused("; ".join(problems))
-    ms(data, a.milestone).setdefault("acceptance", []).append({
-        "revision": rev, "environment": env, "env_kind": a.env_kind, "brief_version": a.brief_version,
+    recs = ms(data, a.milestone).setdefault("acceptance", [])
+    recs.append({
+        "id": f"A{len(recs) + 1}", "revision": rev, "environment": env, "env_kind": a.env_kind,
+        "brief_version": a.brief_version, "batch_sha": batch_hash(pdir, mdir, batch),
         "checks": {s: given[s] for s in required}, "limitation": (a.limitation or "").strip() or None,
         "time": now()})
     failed = [s for s in required if given[s]["result"] != "pass"]
@@ -1988,10 +2001,10 @@ def cmd_accept(a, pdir, data):
 
 def cmd_signoff(a, pdir, data):
     who = need_name(a.by, "--by")
-    verified_env(milestone_state(pdir, data, a.milestone), need_env(a.environment), need_rev(a.revision))
+    x = verified_env(milestone_state(pdir, data, a.milestone), need_env(a.environment), need_rev(a.revision))
     ms(data, a.milestone).setdefault("signoffs", []).append(
         {"revision": a.revision.strip(), "environment": a.environment.strip(), "by": who, "role": a.role,
-         "time": now()})
+         "acceptance": x["rec"]["id"], "time": now()})
     print(f"sign-off by {who} ({a.role}) recorded for {a.environment} at {a.revision}")
 
 
@@ -2004,22 +2017,25 @@ def cmd_operational(a, pdir, data):
         raise Refused(f"no acceptance record for environment {env}")
     if x["rec"].get("env_kind") != "production":
         raise Refused(f"{env} is not a production environment (it was accepted as {x['rec'].get('env_kind')})")
-    verified_env(st, env, rev)
+    x = verified_env(st, env, rev)
     access, _ = evidence_in(pdir, a.access_evidence, "--access-evidence")
     recovery, _ = evidence_in(pdir, a.recovery_evidence, "--recovery-evidence")
-    ms(data, a.milestone).setdefault("operational", []).append(
-        {"revision": rev, "environment": env, "owner": owner, "access_evidence": access,
-         "recovery_evidence": recovery, "time": now()})
+    recs = ms(data, a.milestone).setdefault("operational", [])
+    recs.append(
+        {"id": f"O{len(recs) + 1}", "acceptance": x["rec"]["id"], "revision": rev, "environment": env,
+         "owner": owner, "access_evidence": access, "recovery_evidence": recovery, "time": now()})
     print(f"{a.milestone} is operational in {env} at {rev}, owned by {owner}")
 
 
 def cmd_outcome(a, pdir, data):
     measure, value = need_name(a.measure, "--measure"), need_name(a.value, "--value")
-    if not milestone_state(pdir, data, a.milestone)["operational"]:
+    st = milestone_state(pdir, data, a.milestone)
+    if not st["operational"]:
         raise Refused(f"{a.milestone} is not Operational; an outcome is recorded only for an operational milestone")
     rel, _ = evidence_in(pdir, a.evidence, "--evidence")
     ms(data, a.milestone).setdefault("outcomes", []).append(
-        {"measure": measure, "value": value, "evidence": rel, "time": now()})
+        {"operational": st["operational"][1]["id"], "measure": measure, "value": value, "evidence": rel,
+         "time": now()})
     print(f"outcome recorded for {a.milestone}: {one_line(measure)}")
 
 

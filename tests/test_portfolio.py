@@ -394,6 +394,29 @@ class TestValidate(BatchCase):
         self.assertIn("VALID", out)
         self.assertNotIn("REFUSED", out)
 
+    def test_batch_without_a_milestone_step_is_invalid(self):
+        self.set_destination()
+        self.clear_all()
+        cases = {"no steps at all": lambda b: b.update(steps=[]),
+                 "only later steps": lambda b: b.update(steps=[b["steps"][3]])}
+        for label, mutate in cases.items():
+            with self.subTest(label):
+                b = base_batch()
+                mutate(b)
+                self.put_batch(b)
+                self.refused("validate", P, "--milestone", M, contains="no milestone step")
+                self.refused("approve-batch", P, "--milestone", M, "--approved-by", LEAD,
+                             contains="no milestone step")
+                self.assertNotIn("approval", self.data().get("milestones", {}).get(M, {}))
+
+    def test_zero_drafts_with_existing_cover_is_valid(self):  # guard
+        b = base_batch()
+        b["steps"] = [b["steps"][2]]
+        b["drafts"] = []
+        self.put_batch(b)
+        out = self.ok("validate", P, "--milestone", M)
+        self.assertTrue(out.rstrip().endswith("VALID"))
+
     def test_unmapped_milestone_step_blocks_validate_and_approval(self):
         self.set_destination()
         self.clear_all()
@@ -2038,6 +2061,118 @@ class TestAccept(ProgressCase):
         self.refused(*ops, contains="production")
         self.refused("outcome", P, "--milestone", M, "--measure", "m", "--value", "v", "--evidence", "evidence/a.txt",
                      contains="not Operational")
+
+
+class TestAcceptanceIdentity(ProgressCase):
+    def change_the_batch(self):
+        changed = flow_batch()
+        changed["steps"][0]["check"] = "Open the list and read the first row"
+        self.approve_batch(changed)
+
+    def operational_args(self, env="prod-a"):
+        self.write("evidence/access.txt", "access ok\n")
+        self.write("evidence/recovery.txt", "restore ok\n")
+        return ["--milestone", M, "--revision", "r1", "--environment", env, "--owner", "ops",
+                "--access-evidence", "evidence/access.txt", "--recovery-evidence", "evidence/recovery.txt"]
+
+    def test_acceptance_records_carry_an_id_and_the_batch_hash(self):
+        self.finished()
+        self.accept()
+        self.accept(env="prod-a", kind="production")
+        recs = self.data()["milestones"][M]["acceptance"]
+        self.assertEqual([r["id"] for r in recs], ["A1", "A2"])
+        self.assertRegex(recs[0]["batch_sha"], r"^[0-9a-f]{64}$")
+        self.assertEqual(recs[0]["batch_sha"], recs[1]["batch_sha"])
+
+    def test_changed_batch_makes_acceptance_stale(self):
+        self.finished()
+        self.accept()
+        self.assertIn("workflow verified: preview-a", self.state_out())
+        self.change_the_batch()
+        out = self.state_out()
+        self.assertIn("stale: preview-a (batch changed since this acceptance)", out)
+        self.assertNotIn("workflow verified: preview-a", out)
+        self.refused("signoff", P, "--milestone", M, "--revision", "r1", "--environment", "preview-a",
+                     "--by", LEAD, "--role", "lead", contains="stale")
+
+    def test_reacceptance_does_not_revive_later_states(self):
+        self.finished()
+        self.accept(env="prod-a", kind="production")
+        self.ok("signoff", P, "--milestone", M, "--revision", "r1", "--environment", "prod-a", "--by", "Dana",
+                "--role", "client")
+        self.ok("operational", P, *self.operational_args())
+        self.ok("outcome", P, "--milestone", M, "--measure", "intake time", "--value", "down 20 percent",
+                "--evidence", "evidence/access.txt")
+        out = self.state_out()
+        self.assertIn("acceptance recorded: yes", out)
+        self.assertIn("operational: yes (prod-a at r1)", out)
+        self.assertIn("summary: Outcome measured", out)
+        self.change_the_batch()
+        self.accept(env="prod-a", kind="production")
+        out = self.state_out()
+        self.assertIn("workflow verified: prod-a", out)
+        self.assertIn("acceptance recorded: no", out)
+        self.assertIn("operational: no", out)
+        self.assertIn("outcome measured: no", out)
+        self.assertNotIn("Outcome measured", out)
+
+    def test_records_are_bound_to_the_evidence_they_authorise(self):
+        self.finished()
+        self.accept(env="prod-a", kind="production")
+        self.ok("signoff", P, "--milestone", M, "--revision", "r1", "--environment", "prod-a", "--by", "Dana",
+                "--role", "client")
+        self.ok("operational", P, *self.operational_args())
+        self.ok("outcome", P, "--milestone", M, "--measure", "intake time", "--value", "down 20 percent",
+                "--evidence", "evidence/access.txt")
+        m = self.data()["milestones"][M]
+        self.assertEqual(m["signoffs"][0]["acceptance"], "A1")
+        self.assertEqual((m["operational"][0]["id"], m["operational"][0]["acceptance"]), ("O1", "A1"))
+        self.assertEqual(m["outcomes"][0]["operational"], "O1")
+
+    def test_records_without_identity_count_for_nothing(self):
+        self.finished()
+        self.accept(env="prod-a", kind="production")
+        self.ok("signoff", P, "--milestone", M, "--revision", "r1", "--environment", "prod-a", "--by", "Dana",
+                "--role", "client")
+        self.ok("operational", P, *self.operational_args())
+        self.ok("outcome", P, "--milestone", M, "--measure", "intake time", "--value", "down 20 percent",
+                "--evidence", "evidence/access.txt")
+
+        def strip(key, field):
+            def go(d):
+                for r in d["milestones"][M][key]:
+                    r.pop(field, None)
+            self.edit(go)
+        strip("outcomes", "operational")
+        out = self.state_out()
+        self.assertIn("operational: yes", out)
+        self.assertIn("outcome measured: no", out)
+        strip("operational", "acceptance")
+        out = self.state_out()
+        self.assertIn("operational: no", out)
+        strip("signoffs", "acceptance")
+        self.assertIn("acceptance recorded: no", self.state_out())
+
+    def test_legacy_acceptance_without_batch_identity_is_stale(self):
+        self.finished()
+        self.accept()
+
+        def legacy(d):
+            for r in d["milestones"][M]["acceptance"]:
+                r.pop("batch_sha", None)
+                r.pop("id", None)
+        self.edit(legacy)
+        out = self.state_out()
+        self.assertIn("stale: preview-a (batch changed since this acceptance)", out)
+        self.assertNotIn("workflow verified: preview-a", out)
+
+    def test_an_unchanged_batch_keeps_acceptance_verified(self):  # guard
+        self.finished()
+        self.accept()
+        self.approve_batch(flow_batch())
+        out = self.state_out()
+        self.assertIn("workflow verified: preview-a", out)
+        self.assertNotIn("batch changed", out)
 
 
 class TestState(ProgressCase):
