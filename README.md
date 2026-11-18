@@ -56,6 +56,23 @@ A guess is built on only when you approve it in writing.
 - The ticket's Status section and tick boxes drift while work goes on. `/work` now drafts a ticket refresh (stage 6c) at set points and writes it only on your yes.
 - The guard hook stays strict. When it blocks harmless script text, make the edit with the file edit tools, and avoid naming secret files in shell patterns.
 
+## From an idea or an unfinished product
+
+Three new commands cover the work before and after `/work`. Use them in this order:
+
+1. `/onboard <product> <path to the repository>` for an unfinished repository. It audits one chosen workflow and changes nothing in the repository.
+2. `/shape <product> <idea, client message or audit>` for an idea, a client's message or an `/onboard` audit. It writes the brief and a small milestone of Linear tickets.
+3. `/work <ticket>` for each ticket, unchanged.
+4. `/accept-milestone <product> <milestone>` at the end. It proves the milestone's workflow at a named revision and reports the release state.
+
+`portfolio.py` holds each product's record under `~/.fahmad-pipeline/products/`, separate from the ledger. Each product has one repository and one Linear project.
+
+You approve three things before anything is created or published: the creation intent (what will be created, and where), the brief, and the batch of tickets. Nothing is sent to a client; the plugin only drafts.
+
+The release states, from least to most proven: implementation complete, workflow verified (in a preview or in production), acceptance recorded (your sign-off or the client's), operational (production verified with its owner, access and recovery), outcome measured. A state is reported only as `portfolio.py state` prints it.
+
+To see the next action for a product: `python3 scripts/portfolio.py next <product>`, run from the plugin folder.
+
 ## What it never does
 
 - Merge a pull request, push to `main` or `dev`, force-push, or rewrite history.
