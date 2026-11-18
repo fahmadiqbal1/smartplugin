@@ -13,27 +13,32 @@ The lead approves in plain language; you coordinate. `portfolio.py` holds the pr
 1. Your own model ID (from your system prompt) must be `claude-opus-5-5`. Otherwise tell the lead to run `/model opus` and stop.
 2. `portfolio.py status <product>`. No record: stop; there is nothing to accept. The first two lines give the product folder (`folder: ...`) and its marker; below, `<folder>` means that folder.
 3. `portfolio.py bind <product>`. Refused because this session already serves another product: tell the lead to start a new session, and stop.
-4. Ask the lead for the product repository's local path (`<repo>`), and the integration branch (`<base>`) if the profile does not say. Match `git -C <repo> remote get-url origin` against the profiles in the plugin's `repos/`. No profile: stop and say a profile is needed (`/onboard` drafts one).
+4. Ask the lead for the product repository's local path (`<repo>`), and the integration branch (`<base>`) if the profile does not say. Match `git -C <repo> remote get-url origin` against the profiles in the plugin's `repos/`. No profile: stop and say a profile is needed (`/onboard` drafts one). Then run `portfolio.py check-destination <product> --repo-remote <that URL> --linear-team-id <id> --project-id <id>` with the ids from the `destination:` line of `status`. `REFUSED`, or no destination recorded: stop; nothing is recorded from a repository that is not this product's.
 5. `<folder>/milestones/<M>/batch.json` must exist.
 
 ## Step 1: Facts
-1. `portfolio.py journal <product>`. For each issue entry of `<M>`: read the ticket with `get_issue`, and its pull request with `gh pr list --search "<issue key>" --state all --json number,state,mergedAt,mergeCommit,isDraft,reviewDecision`. Record what you found: `portfolio.py ticket <product> <issue key> --status todo|in_progress|pr_open|pr_ready|merged|closed [--pr <n>] [--merge-sha <sha>]`.
-2. `git -C <repo> fetch origin`, then `git -C <repo> rev-parse origin/<base>`. Record it: `portfolio.py head <product> --revision <sha> --branch <base>`. That revision is `<rev>`.
+1. `git -C <repo> fetch origin`, then `git -C <repo> rev-parse origin/<base>`. Record it: `portfolio.py head <product> --revision <sha> --branch <base>`. That revision is `<rev>`.
+2. `portfolio.py journal <product>`. For each issue entry of `<M>`: read the ticket with `get_issue`, and its pull request with `gh pr list --search "<issue key>" --state all --json number,state,mergedAt,mergeCommit,baseRefName,isDraft,reviewDecision`. For a pull request that is not merged, record what you found, as before.
+3. A merged pull request is `merged` only when `<rev>` contains its merge commit: run `git -C <repo> merge-base --is-ancestor <mergeCommit oid> <rev>`. Exit 0: record `--status merged --merge-sha <oid>`. Exit 1 (merged elsewhere, see `baseRefName`): record `--status in_progress` without `--merge-sha`, and tell the lead where it was merged. Any other exit (the commit is missing from the clone, or git fails): stop; the fact is unverified and nothing is recorded for that ticket. (`ticket` keeps an earlier merge sha when none is given; only `merged` relies on it.)
+
+Record with `portfolio.py ticket <product> <issue key> --status todo|in_progress|pr_open|pr_ready|merged|closed [--pr <n>] [--merge-sha <sha>]`.
 
 Checkpoint, then `Next: checks at <rev>`.
 
 ## Step 2: Checks at that revision
+Name the environment (for example `local`, or a preview URL), its kind (`preview` or `production`), and a file label `<env>` (letters, digits and `-`). Choose a run id `<run>`: the UTC time and a random suffix, for example `20261118T101500Z-7f3a`. A rerun, or the same revision in another environment, gets a new `<run>`. Every evidence file of this run has `<env>-<rev>-<run>` in its name; never write to an evidence path that already exists.
+
 The checks run on exactly `<rev>`. Use the clone if it is clean and at `<rev>` (`git -C <repo> status --short` is empty, and `git -C <repo> rev-parse HEAD` equals `<rev>`). Otherwise ask the lead before creating a separate worktree at `<rev>`; create it only on a yes, and never in the product repository's own folder.
 
-Run the profile's full checks. Save the output verbatim to `<folder>/evidence/<M>-checks-<rev>.txt`. Record it: `portfolio.py checks <product> --milestone <M> --revision <rev> --result pass|fail --evidence <folder>/evidence/<M>-checks-<rev>.txt`. Checkpoint, then `Next: walk the workflow`.
+Run the profile's full checks. Save the output verbatim to `<folder>/evidence/<M>-checks-<env>-<rev>-<run>.txt`. Record it: `portfolio.py checks <product> --milestone <M> --revision <rev> --result pass|fail --evidence <folder>/evidence/<M>-checks-<env>-<rev>-<run>.txt`. Checkpoint, then `Next: walk the workflow`.
 
 ## Step 3: Walk the workflow
-Name the environment (for example `local`, or a preview URL) and its kind: `preview` or `production`. Use synthetic data only, unless the lead authorises real data for that environment.
+`local` is the clean clone or worktree at `<rev>` from Step 2 and needs nothing more. For a deployed environment, preview or production, read the revision it runs from its deployment record, version endpoint or the platform's deploy status, pinned to one deployment where the platform allows it, and save the read-out to `<folder>/evidence/<M>-deployed-<env>-<rev>-<run>.txt`. It must equal `<rev>`. Different, or not established: stop and tell the lead; nothing is recorded for `<rev>` in that environment. Use synthetic data only, unless the lead authorises real data for that environment.
 
-For every step in `batch.json` whose scope is `milestone`, run its `check`: a test, or the running app driven step by step. Save the evidence to `<folder>/evidence/<M>-<S>-<rev>.txt` (or a screenshot with the same name stem). Note pass or fail for each step. Checkpoint, then `Next: record`.
+For every step in `batch.json` whose scope is `milestone`, run its `check`: a test, or the running app driven step by step. Save the evidence to `<folder>/evidence/<M>-<S>-<env>-<rev>-<run>.txt` (a screenshot: the same name stem). Note pass or fail for each step. Then, for a deployed environment, read it again: save the revision it now runs to `<folder>/evidence/<M>-deployed-after-<env>-<rev>-<run>.txt`; if it changed, the run is void: record nothing and start a new run. Checkpoint, then `Next: record`.
 
 ## Step 4: Record and report
-Run `portfolio.py accept <product> --milestone <M> --revision <rev> --environment <name> --env-kind preview|production --brief-version <N> --check <S>=pass|fail@<evidence path> ...`: one `--check` for every milestone step, and `--limitation "<text>"` for anything unresolved. `<N>` is the brief version in `batch.json`.
+Run `portfolio.py accept <product> --milestone <M> --revision <rev> --environment <name> --env-kind preview|production --brief-version <N> --check <S>=pass|fail@<evidence path> ...`: one `--check` for every milestone step, each `--check` names this run's evidence file, and `--limitation "<text>"` for anything unresolved. `<N>` is the brief version in `batch.json`.
 
 Then run `portfolio.py state <product> --milestone <M>` and quote its output verbatim. Claim no state it does not print. A failed step: `portfolio.py next <product>` says what to do; quote it. Checkpoint, then `Next: later states, or the drafts`.
 

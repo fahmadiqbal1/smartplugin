@@ -4,6 +4,7 @@ These tests read files. The only subprocesses are `git` (existing files untouche
 `scripts/portfolio.py <subcommand> --help` (every named subcommand exists) and the
 recovery fixture, run from a temporary copy with the current interpreter.
 """
+import os
 import re
 import shutil
 import subprocess
@@ -87,6 +88,106 @@ def named_in(path):
     return found
 
 
+def part(text, start, end=None):
+    """The text from the first match of `start` up to the next match of `end` (or the end)."""
+    m = re.search(start, text, re.M)
+    if m is None:
+        raise AssertionError("no section matching %r" % start)
+    rest = text[m.start():]
+    if end is None:
+        return rest
+    e = re.search(end, rest[1:], re.M)
+    return rest if e is None else rest[:e.start() + 1]
+
+
+def before(case, text, first, second):
+    case.assertIn(first, text)
+    case.assertIn(second, text)
+    case.assertLess(text.index(first), text.index(second), "%r must come before %r" % (first, second))
+
+
+def has_all(case, text, needles):
+    for needle in needles:
+        with case.subTest(needle=needle):
+            case.assertIn(needle, text)
+
+
+class SkillRules(unittest.TestCase):
+    def test_accept_step1_contract(self):
+        step = part(read(ACCEPT), r"^## Step 1", r"^## ")
+        before(self, step, "portfolio.py head", "portfolio.py journal")
+        has_all(self, step, ["baseRefName", "merge-base --is-ancestor", "record what you found"])
+        self.assertRegex(step, r"Exit 0[^.]*`--status merged --merge-sha")
+        self.assertRegex(step, r"Exit 1[^.]*`--status in_progress` without `--merge-sha`")
+        self.assertRegex(step, r"Any other exit[^.]*unverified")
+
+    def test_accept_evidence_paths_contract(self):
+        text = read(ACCEPT)
+        step = part(text, r"^## Step 2", r"^## ")
+        before(self, step, "<run>", "-checks-")
+        has_all(self, step, ["random suffix", "never write to an evidence path that already exists"])
+        self.assertEqual(step.count("<M>-checks-<env>-<rev>-<run>.txt"), 2,
+                         "the checks path belongs in the save and in the checks command")
+        has_all(self, text, ["<M>-checks-<env>-<rev>-<run>.txt", "<M>-<S>-<env>-<rev>-<run>.txt",
+                             "<M>-deployed-<env>-<rev>-<run>.txt",
+                             "<M>-deployed-after-<env>-<rev>-<run>.txt",
+                             "each `--check` names this run's evidence file"])
+        self.assertNotRegex(text, r"-<rev>\.txt")
+
+    def test_accept_deployed_revision_contract(self):
+        step = part(read(ACCEPT), r"^## Step 3", r"^## ")
+        has_all(self, step, ["preview or production", "must equal `<rev>`", "not established: stop",
+                             "<M>-deployed-<env>-<rev>-<run>.txt", "read it again",
+                             "the run is void", "`local`"])
+
+    def test_onboard_preflight_destination_contract(self):
+        step = part(read(ONBOARD), r"^## Preflight", r"^## ")
+        has_all(self, step, ["check-destination", "normalises both URLs",
+                             "stop before any assessment",
+                             "an approved destination replacement in `/shape`",
+                             "With no destination recorded, go on"])
+
+    def test_accept_preflight_destination_contract(self):
+        text = read(ACCEPT)
+        step = part(text, r"^## Preflight", r"^## ")
+        before(self, text, "check-destination", "## Step 1")
+        has_all(self, step, ["check-destination",
+                             "nothing is recorded from a repository that is not this product's"])
+
+    def test_onboard_scratch_clone_contract(self):
+        text = read(ONBOARD)
+        section = part(text, r"^## Scratch clone", r"^## ")
+        has_all(self, section, [
+            "Project commands", "never run in `<repo>`", "git clone --quiet <repo> <scratch>",
+            "checkout --quiet --detach <rev>", "`git -C <scratch> rev-parse HEAD` equals `<rev>`",
+            "`git -C <scratch> status --short` is empty", "unverified", "were not assessed",
+            "`git -C <repo> remote get-url origin`", "Remove the clone", "<path>@<rev>"])
+        self.assertIn("in the scratch clone", part(text, r"^## Step 3", r"^## "))
+        self.assertIn("in the scratch clone", part(text, r"^## Step 4", r"^## "))
+        self.assertIn("Project commands run only in the scratch clone",
+                      part(text, r"^## Hard rules", r"^## "))
+
+    def test_product_link_read_back_contract(self):
+        step = part(read(LINK), r"^5\. \*\*Read back and record", r"^\S*$")
+        has_all(self, step, ["For an object recorded as `created`",
+                             "pipeline-id: <product>/repo", "pipeline-id: <product>/project",
+                             "For an object recorded as `attached`", "nameWithOwner",
+                             "the project's id and its team", "none is added", "may mix"])
+
+    def test_shape_clarification_contract(self):
+        item = part(part(read(SHAPE), r"^## Step 4", r"^## "), r"^3\. ", r"^4\. ")
+        before(self, item, "show the lead", "rewrites")
+        has_all(self, item, ["approves a guess", "context-save", "Agent notes",
+                             "no other verdict is recorded for the round", "--decided-by <lead>"])
+
+    def test_edited_skill_files_end_with_newline_and_have_no_wrappers(self):
+        for path in (ACCEPT, ONBOARD, SHAPE, LINK):
+            with self.subTest(file=path.name):
+                raw = path.read_bytes()
+                self.assertTrue(raw.endswith(b"\n"), "no final newline")
+                self.assertNotIn(b"<!--", raw, "generated comment wrapper")
+
+
 class AgentFiles(unittest.TestCase):
     def test_ticket_gate_tools_are_read_only(self):
         self.assertEqual(frontmatter(GATE).get("tools"), "Read, Grep, Glob")
@@ -163,6 +264,44 @@ class RecoveryFixture(unittest.TestCase):
             tried = subprocess.run([sys.executable, str(work / "notes.py"), "search", "x"],
                                    cwd=str(work), capture_output=True, text=True, env=env)
             self.assertNotEqual(tried.returncode, 0, "the search command must not exist")
+
+    def test_fixture_checks_leave_the_scratch_repository_clean(self):
+        if shutil.which("git") is None:
+            self.skipTest("git is not available")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            work = tmp / "recovery-app"
+            shutil.copytree(RECOVERY, work, ignore=shutil.ignore_patterns("__pycache__"))
+            empty = tmp / "gitconfig"
+            empty.write_text("", encoding="utf-8")
+            env = {k: v for k, v in os.environ.items()
+                   if k not in ("PYTHONDONTWRITEBYTECODE", "PYTHONPYCACHEPREFIX")
+                   and not k.startswith("GIT_")}
+            env.update({"HOME": str(tmp), "USERPROFILE": str(tmp),
+                        "XDG_CONFIG_HOME": str(tmp / "xdg"),
+                        "GIT_CONFIG_GLOBAL": str(empty), "GIT_CONFIG_NOSYSTEM": "1"})
+
+            def git(*args):
+                return subprocess.run(["git", "-C", str(work)] + list(args), capture_output=True,
+                                      text=True, encoding="utf-8", env=env)
+
+            for args in (["init", "-q"], ["add", "."],
+                         ["-c", "user.name=t", "-c", "user.email=t@example.com",
+                          "-c", "commit.gpgsign=false", "commit", "-qm", "init"]):
+                done = git(*args)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            p = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", ".",
+                                "-p", "check_notes.py", "-v"],
+                               cwd=str(work), capture_output=True, text=True, encoding="utf-8", env=env)
+            out = p.stdout + p.stderr
+            self.assertRegex(out, r"test_add\w* \([^)]*\) \.\.\. ok", out)
+            self.assertRegex(out, r"test_list\w* \([^)]*\) \.\.\. FAIL", out)
+            if not (work / "__pycache__").exists():
+                self.skipTest("this interpreter keeps bytecode outside the tree (for example Apple's "
+                              "system Python), so there is nothing here to prove")
+            status = git("status", "--short")
+            self.assertEqual(status.returncode, 0, status.stderr)
+            self.assertEqual(status.stdout.strip(), "", "the checks left files behind")
 
     def test_fixture_is_not_discovered(self):
         self.assertTrue(FIXTURES.is_dir(), "tests/fixtures is missing")

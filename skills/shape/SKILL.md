@@ -71,7 +71,7 @@ Each draft file contains the line `pipeline-id: <product>/<M>/<T>` exactly once,
 ## Step 4: Clarity
 1. Write the prompt for `ticket-gate` to a temporary file and run `portfolio.py context-save <product> --label ticket-gate --file <tmp>`. Start `ticket-gate` without a model parameter, with the paths of the approved brief, `batch.json`, every draft and the repository profile. Its first line must be `model: claude-opus-5-5`; any other model: stop and ask.
 2. Record each verdict: `portfolio.py clarity <product> --milestone <M> --draft <T> --verdict CLEAR|NEEDS_CLARIFICATION|NOT_ACTIONABLE --reason "<text>"`.
-3. NEEDS CLARIFICATION: `product-shaper` rewrites that draft (task 3, that draft only) and the gate judges it again. Two rounds. After that the draft is an open decision for the lead: show the questions, and record the lead's decision with `--decided-by <lead>`.
+3. NEEDS CLARIFICATION: show the lead the gate's questions for that draft, each with its best guess. The lead answers, or approves a guess; nothing else is built on. Then `product-shaper` rewrites that draft (task 3, that draft only) from a new saved prompt (`context-save`, as in Step 2) holding the lead's answers and approved guesses, and writes every approved guess into the draft's Agent notes. The gate judges the rewrite and its verdict is recorded as in item 2; no other verdict is recorded for the round. Two rounds. After that the draft is an open decision for the lead: record the lead's decision with `--decided-by <lead>`.
 4. NOT ACTIONABLE: show the reason to the lead; the draft is removed or rewritten only on the lead's word.
 5. A draft with `provisional_on` is judged after its investigation's findings (see "Investigations"). Checkpoint, then `Next: destination`.
 
