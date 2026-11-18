@@ -15,6 +15,13 @@ The order is fixed.
 
 If a create returns an error saying nothing was created, or its outcome is unknown, handle it as in "Publishing a batch", step 5.
 
+## Replacing a destination
+A different repository, Linear team or project is recorded only with `portfolio.py destination <product> … --replace --approved-by <lead>`, after the lead's yes. Resolve every pending or unknown entry first.
+- Team or project changed, with tickets published: `--published keep` when the lead moved the issues to the new project (same team); read the new project's issues as in "Reconciling an unknown entry" into `<folder>/reads/` and pass `--published-listing <file>`. Otherwise `--published replan`: the batch is published again in the new project, and the old records stay in the destination history.
+- Repository changed, with progress recorded: `--progress keep` only when the new remote holds the same history (renamed or transferred); otherwise `--progress reset` and run `/accept-milestone` again.
+
+Then approve the batch again.
+
 ## Publishing a batch
 1. `portfolio.py approval-status <product> --milestone <M>` must print `APPROVAL MATCHES`. Then `portfolio.py lock <product>` and `portfolio.py publish-plan <product> --milestone <M>`.
 2. For each entry in the printed order: `portfolio.py check-destination <product> --repo-remote <url> --linear-team-id <id> --project-id <id>` with the exact values the call will use; then `portfolio.py begin <product> <key>`; then the write; then `portfolio.py done`.

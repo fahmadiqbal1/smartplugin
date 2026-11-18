@@ -922,6 +922,8 @@ def cmd_destination(a, pdir, data):
     new = {"repo_remote": remote, "linear_team_id": team, "project_id": proj,
            "repo_how": a.repo_how, "project_how": a.project_how}
     old = data.get("destination")
+    if (a.published or a.published_listing or a.progress) and not a.replace:
+        raise Refused("--published, --published-listing and --progress go with --replace")
     if old and all(old.get(k) == new[k] for k in DEST_FIELDS):
         print("destination unchanged")
         return NOOP
@@ -929,12 +931,121 @@ def cmd_destination(a, pdir, data):
         if not a.replace:
             raise Refused("a different destination is already recorded; to replace it use "
                           "--replace --approved-by <name>")
-        data.setdefault("destination_history", []).append(
-            {"destination": old, "replaced_by": a.approved_by.strip(), "time": now()})
+        replace_destination(a, pdir, data, old, new, a.approved_by.strip())
     new["time"] = now()
     data["destination"] = new
     print("destination recorded")
     return None
+
+
+PROGRESS_LISTS = ("checks", "acceptance", "signoffs", "operational", "outcomes")
+
+
+def publication_entries(data):
+    """The issue and link entries of every milestone, by key."""
+    return {k: e for k, e in sorted((data.get("journal") or {}).items()) if e.get("kind") in ("issue", "link")}
+
+
+def recorded_progress(data):
+    """Facts that came from the repository: the head, the tickets' pull requests, checks, acceptance, sign-offs,
+    operational records and outcomes."""
+    if data.get("head") or data.get("tickets"):
+        return True
+    return any(isinstance(rec, dict) and rec.get(k) for rec in (data.get("milestones") or {}).values()
+               for k in PROGRESS_LISTS)
+
+
+def check_published_listing(pdir, a, entries):
+    """--published keep: every done issue is in the new project's listing with its marker."""
+    if not a.published_listing:
+        raise Refused("--published keep needs --published-listing <file>: the issues read from the new project "
+                      "(a list of {\"id\", \"title\", \"body\"})")
+    cands = read_json_in(pdir, a.published_listing, "--published-listing")
+    if not isinstance(cands, list) or not all(isinstance(c, dict) for c in cands):
+        raise Refused("--published-listing must hold a JSON list of objects")
+    missing = []
+    for key, e in entries.items():
+        if e["kind"] != "issue" or e.get("state") != "done":
+            continue
+        marker = f"pipeline-id: {key}"
+        if not any(str(c.get("id")) == str(e.get("remote_id")) and isinstance(c.get("body"), str)
+                   and marker_in_body(c["body"], marker, False) for c in cands):
+            missing.append(key)
+    if missing:
+        raise Refused("the new project's listing does not hold these published issues with their "
+                      "pipeline-id line: " + ", ".join(missing))
+
+
+def replace_destination(a, pdir, data, old, new, who):
+    """What a replaced destination does to the records that were made for the old one. The lead decides:
+    published tickets are kept (verified in the new project) or planned again; progress is kept or reset.
+    Every check comes first; nothing is changed until all of them pass."""
+    entries = publication_entries(data)
+    linear_changed = (old.get("linear_team_id"), old.get("project_id")) != (new["linear_team_id"], new["project_id"])
+    repo_changed = old.get("repo_remote") != new["repo_remote"]
+    rec = {"destination": old, "replaced_by": who, "time": now(), "published": None, "retained": [],
+           "archived_journal": {}, "archived_tickets": {}, "progress": None, "archived_progress": {}}
+    replan = False
+    if linear_changed and entries:
+        open_keys = [k for k, e in entries.items() if e.get("state") in ("pending", "unknown")]
+        if open_keys:
+            raise Refused("resolve the pending or unknown publication entries first: " + ", ".join(open_keys))
+        done = [k for k, e in entries.items() if e.get("state") == "done"]
+        if done and not a.published:
+            raise Refused(f"{len(done)} issue or link entries are published; pass --published keep (moved to the "
+                          "new project, with --published-listing) or --published replan")
+        if a.published == "keep":
+            if old.get("linear_team_id") != new["linear_team_id"]:
+                raise Refused("issues moved between teams get new keys; use --published replan")
+            if done:
+                check_published_listing(pdir, a, entries)
+            rec.update(published="keep", retained=list(entries), verified_by=who)
+        elif a.published == "replan":
+            rec["published"] = "replan"
+            replan = True
+    if a.published_listing and rec["published"] != "keep":
+        raise Refused("--published-listing goes with --published keep")
+    if repo_changed and recorded_progress(data):
+        if not a.progress:
+            raise Refused(f"progress is recorded for {old.get('repo_remote')}; pass --progress keep (the new remote "
+                          "holds the same history) or --progress reset")
+        rec["progress"] = a.progress
+    moves = []
+    if replan:
+        n = len(data.get("destination_history") or []) + 1
+        for key, e in entries.items():
+            if e["kind"] == "issue" and e.get("written_sha"):
+                src = written_path(pdir, e)
+                if src.is_file():
+                    dst = resolve_in(pdir, pdir / "milestones" / e["milestone"] / "written" / f"replaced-{n}"
+                                     / f"{e['draft']}.md", "archived written text")
+                    if os.path.lexists(dst):
+                        raise Refused(f"the archive path for {key} already exists; ask the lead")
+                    moves.append((key, src, dst))
+    # all checks passed: change things
+    if replan:
+        for key, src, dst in moves:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(str(src), str(dst))
+            entries[key]["written_file"] = os.path.relpath(str(dst), real(pdir)).replace(os.sep, "/")
+        tickets = data.get("tickets") or {}
+        for key in entries:
+            rec["archived_journal"][key] = data["journal"].pop(key)
+            if key in tickets:
+                rec["archived_tickets"][key] = tickets.pop(key)
+        print(f"archived {len(rec['archived_journal'])} issue and link entries in the destination history")
+    if rec["progress"] == "reset":
+        archive = {"head": data.pop("head", None), "tickets": data.pop("tickets", None) or {}, "milestones": {}}
+        for m, mrec in (data.get("milestones") or {}).items():
+            if isinstance(mrec, dict):
+                kept = {k: mrec.pop(k) for k in PROGRESS_LISTS if mrec.get(k)}
+                for k in PROGRESS_LISTS:
+                    mrec.pop(k, None)
+                if kept:
+                    archive["milestones"][m] = kept
+        rec["archived_progress"] = archive
+        print(f"progress recorded for {old.get('repo_remote')} archived in the destination history")
+    data.setdefault("destination_history", []).append(rec)
 
 
 def cmd_check_destination(a, pdir, data):
@@ -2290,6 +2401,9 @@ def build_parser():
     s.add_argument("--project-how", required=True, dest="project_how", choices=["created", "attached"])
     s.add_argument("--replace", action="store_true")
     s.add_argument("--approved-by", dest="approved_by", default=None)
+    s.add_argument("--published", choices=["keep", "replan"], default=None)
+    s.add_argument("--published-listing", dest="published_listing", default=None)
+    s.add_argument("--progress", choices=["keep", "reset"], default=None)
     s = prod("check-destination")
     s.add_argument("--repo-remote", required=True, dest="repo_remote")
     s.add_argument("--linear-team-id", required=True, dest="linear_team_id")

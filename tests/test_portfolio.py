@@ -2568,7 +2568,8 @@ class TestProvisionalDrafts(ProgressCase):
         self.ticket("T0", "merged")
         self.record_findings()
         self.ok("destination", P, "--repo-remote", REMOTE, "--linear-team-id", "team-1", "--project-id", "proj-2",
-                "--repo-how", "attached", "--project-how", "attached", "--replace", "--approved-by", LEAD)
+                "--repo-how", "attached", "--project-how", "attached", "--replace", "--approved-by", LEAD,
+                "--published", "replan")
         self.assertEqual(self.next_lines()[0], "Action: approve the batch for M1 (changed: destination)")
 
     def test_next_asks_for_findings_when_investigation_merged(self):
@@ -2603,6 +2604,220 @@ class TestProvisionalDrafts(ProgressCase):
         self.assertEqual(out[0], "Action: shape the next milestone (M2)")
         self.assertIn("drafts waiting on an investigation: T2 (on T0)", out[1])
         self.assertNotIn("accept-milestone", "".join(out))
+
+
+class TestDestinationReplacement(ProgressCase):
+    """Replacing a destination: the lead decides what happens to published tickets and recorded progress."""
+
+    REPO2 = "https://github.com/acme/acme-intake-2"
+
+    def replace(self, *extra, repo=REMOTE, team="team-1", proj="proj-2"):
+        return ["destination", P, "--repo-remote", repo, "--linear-team-id", team, "--project-id", proj,
+                "--repo-how", "attached", "--project-how", "attached", "--replace", "--approved-by", LEAD, *extra]
+
+    def add_issue(self, milestone, draft, remote_id, state="done"):
+        key = f"{P}/{milestone}/{draft}"
+
+        def put(d):
+            d["journal"][key] = {"key": key, "kind": "issue", "milestone": milestone, "draft": draft,
+                                 "state": state, "remote_id": remote_id, "depends": [], "attempts": 0,
+                                 "written_sha": None, "history": []}
+        self.edit(put)
+        return key
+
+    def listing(self, skip=(), body=None):
+        """What reading the new project would return: every done issue entry with its marker."""
+        out = []
+        for key, e in self.data()["journal"].items():
+            if e["kind"] == "issue" and e["state"] == "done" and e["remote_id"] not in skip:
+                out.append({"id": e["remote_id"], "title": key,
+                            "body": body if body is not None else f"# t\n\npipeline-id: {key}\n"})
+        return self.stage("listing.json", json.dumps(out))
+
+    def published_in_two_milestones(self):
+        self.published()
+        return self.add_issue("M2", "T1", "ABC-200")
+
+    def test_project_change_with_published_issues_needs_a_decision(self):
+        self.published_in_two_milestones()
+        before = self.data()
+        self.refused(*self.replace(), contains="--published")
+        d = self.data()
+        self.assertEqual(d["destination"]["project_id"], "proj-1")
+        self.assertEqual(d["journal"], before["journal"])
+        self.assertNotIn("destination_history", d)
+
+    def test_keep_refused_across_teams(self):
+        self.published_in_two_milestones()
+        out = self.refused(*self.replace("--published", "keep", "--published-listing", str(self.listing()),
+                                         team="team-2"), contains="replan")
+        self.assertIn("team", out)
+        self.assertEqual(self.data()["destination"]["linear_team_id"], "team-1")
+
+    def test_keep_verifies_every_published_issue_in_the_listing(self):
+        m2 = self.published_in_two_milestones()
+        journal = copy.deepcopy(self.data()["journal"])
+        self.refused(*self.replace("--published", "keep"), contains="--published-listing")
+        out = self.refused(*self.replace("--published", "keep", "--published-listing",
+                                         str(self.listing(skip=("ABC-200",)))), contains=m2)
+        self.assertNotIn(self.key("T1"), out)
+        out = self.refused(*self.replace("--published", "keep", "--published-listing",
+                                         str(self.listing(body="no marker here\n"))), contains=m2)
+        self.assertIn(self.key("T1"), out)
+        self.assertEqual(self.data()["destination"]["project_id"], "proj-1")
+        self.ok(*self.replace("--published", "keep", "--published-listing", str(self.listing())))
+        d = self.data()
+        self.assertEqual(d["destination"]["project_id"], "proj-2")
+        self.assertEqual(d["journal"], journal)
+        rec = d["destination_history"][-1]
+        self.assertEqual(rec["destination"]["project_id"], "proj-1")
+        self.assertEqual((rec["published"], rec["verified_by"]), ("keep", LEAD))
+        for key in (self.key("T1"), self.key("T3"), m2):
+            self.assertIn(key, rec["retained"])
+        self.assertIn(f"{P}/M1/T1/blocked-by/T3", rec["retained"])  # link entries move with their issues
+        self.assertEqual((rec["archived_journal"], rec["archived_tickets"], rec["progress"]), ({}, {}, None))
+
+    def test_replan_archives_all_milestones_and_written_text(self):
+        m2 = self.published_in_two_milestones()
+        text = draft_text(P, M, "T1") + "what the pipeline wrote\n"
+        self.ok("written", P, self.key("T1"), "--file", str(self.stage("w-T1.md", text)))
+        self.ticket("T1", "in_progress")
+        self.ticket("T3", "merged")
+        self.head("r1")
+        old = self.data()
+        self.assertEqual(old["journal"][self.key("T1")]["written_sha"], sha(text))
+        self.ok(*self.replace("--published", "replan"))
+        d = self.data()
+        for key in (self.key("T1"), self.key("T3"), m2, f"{P}/M1/T1/blocked-by/T3"):
+            self.assertNotIn(key, d["journal"])
+        rec = d["destination_history"][-1]
+        self.assertEqual(rec["published"], "replan")
+        self.assertEqual(rec["archived_journal"][m2]["remote_id"], "ABC-200")
+        self.assertEqual(rec["archived_journal"][self.key("T1")]["remote_id"], "ABC-101")
+        self.assertEqual(set(rec["archived_tickets"]), {self.key("T1"), self.key("T3")})
+        self.assertFalse(d.get("tickets"))
+        self.assertEqual(d["head"]["revision"], "r1")  # a project change leaves the repository's facts alone
+        moved = self.pdir / "milestones" / M / "written" / "replaced-1" / "T1.md"
+        self.assertTrue(moved.is_file())
+        self.assertFalse((self.pdir / "milestones" / M / "written" / "T1.md").exists())
+        archived = rec["archived_journal"][self.key("T1")]
+        self.assertEqual(archived["written_sha"], sha(text))
+        self.assertEqual(sha(moved.read_text(encoding="utf-8")), archived["written_sha"])
+        self.assertEqual(archived["written_file"], f"milestones/{M}/written/replaced-1/T1.md")
+        # the batch is approved again and published again; the archived text cannot be overwritten
+        self.ok("approve-batch", P, "--milestone", M, "--approved-by", LEAD)
+        self.ok("publish-plan", P, "--milestone", M)
+        self.assertEqual(self.state(self.key("T1")), "planned")
+        self.assertIsNone(self.entry(self.key("T1"))["remote_id"])
+        self.assertEqual(sha(moved.read_text(encoding="utf-8")), sha(text))
+
+    def test_second_replan_does_not_reuse_the_archive_folder(self):
+        self.published()
+        text = draft_text(P, M, "T1") + "first\n"
+        self.ok("written", P, self.key("T1"), "--file", str(self.stage("w1.md", text)))
+        self.ok(*self.replace("--published", "replan"))
+        self.ok("approve-batch", P, "--milestone", M, "--approved-by", LEAD)
+        self.ok("publish-plan", P, "--milestone", M)
+
+        def done(d):
+            e = d["journal"][self.key("T1")]
+            e["state"], e["remote_id"] = "done", "ABC-301"
+        self.edit(done)
+        text2 = draft_text(P, M, "T1") + "second\n"
+        self.ok("written", P, self.key("T1"), "--file", str(self.stage("w2.md", text2)))
+        self.ok(*self.replace("--published", "replan", proj="proj-3"))
+        base = self.pdir / "milestones" / M / "written"
+        self.assertEqual(sha((base / "replaced-1" / "T1.md").read_text(encoding="utf-8")), sha(text))
+        self.assertEqual(sha((base / "replaced-2" / "T1.md").read_text(encoding="utf-8")), sha(text2))
+
+    def test_replacement_waits_for_pending_and_unknown(self):
+        self.published_in_two_milestones()
+        for state in ("pending", "unknown"):
+            with self.subTest(state=state):
+                self.edit(lambda d: d["journal"][self.key("T3")].update(state=state))
+                self.refused(*self.replace("--published", "replan"), contains="pending or unknown")
+                self.refused(*self.replace(), contains="pending or unknown")
+                self.assertEqual(self.data()["destination"]["project_id"], "proj-1")
+                self.assertIn(self.key("T3"), self.data()["journal"])
+
+    def test_planned_entries_alone_need_no_decision(self):
+        self.approve_batch(flow_batch())
+        self.ok("publish-plan", P, "--milestone", M)
+        self.assertEqual(self.state(self.key("T1")), "planned")
+        self.ok(*self.replace())
+        self.assertEqual(self.data()["destination"]["project_id"], "proj-2")
+        self.assertEqual(self.state(self.key("T1")), "planned")
+
+    def test_decision_flags_need_replace(self):
+        self.published()
+        base = self.replace()
+        base.remove("--replace")
+        base = base[:-2]  # without --approved-by <lead>
+        for flag in (["--published", "replan"], ["--progress", "reset"], ["--published-listing", "x.json"]):
+            with self.subTest(flag=flag):
+                self.refused(*base, *flag, contains="--replace")
+        self.assertEqual(self.data()["destination"]["project_id"], "proj-1")
+
+    def progress_everywhere(self):
+        self.finished()
+        self.accept(env="prod-a", kind="production")
+        self.write("evidence/e.txt", "ok\n")
+        self.ok("operational", P, "--milestone", M, "--revision", "r1", "--environment", "prod-a", "--owner", "ops",
+                "--access-evidence", "evidence/e.txt", "--recovery-evidence", "evidence/e.txt")
+        self.ok("outcome", P, "--milestone", M, "--measure", "intake time", "--value", "down 20 percent",
+                "--evidence", "evidence/e.txt")
+        self.assertIn("summary: Outcome measured", self.state_out())
+
+    def test_repository_change_needs_a_progress_decision(self):
+        self.progress_everywhere()
+        journal = copy.deepcopy(self.data()["journal"])
+        out = self.refused(*self.replace(repo=self.REPO2, proj="proj-1"), contains="--progress")
+        self.assertIn("acme/acme-intake", out)
+        self.assertEqual(self.data()["destination"]["repo_remote"], REMOTE)
+        self.ok(*self.replace("--progress", "reset", repo=self.REPO2, proj="proj-1"))
+        d = self.data()
+        self.assertEqual(d["destination"]["repo_remote"], self.REPO2)
+        self.assertEqual(d["journal"], journal)
+        out = self.state_out()
+        self.assertIn("implementation: not complete", out)
+        self.assertIn("operational: no", out)
+        self.assertIn("outcome measured: no", out)
+        self.assertNotIn("summary: Outcome measured", out)
+        rec = d["destination_history"][-1]
+        self.assertEqual(rec["progress"], "reset")
+        arch = rec["archived_progress"]
+        self.assertEqual(arch["head"]["revision"], "r1")
+        self.assertEqual(arch["milestones"][M]["acceptance"][0]["environment"], "prod-a")
+        for kind in ("checks", "operational", "outcomes"):
+            self.assertTrue(arch["milestones"][M][kind], kind)
+        self.assertEqual(set(arch["tickets"]), {self.key("T1"), self.key("T3")})
+        self.assertIsNone(d.get("head"))
+        self.assertFalse(d.get("tickets"))
+        for kind in ("checks", "acceptance", "signoffs", "operational", "outcomes"):
+            self.assertFalse(d["milestones"][M].get(kind), kind)
+        self.assertTrue(d["head_history"])  # the history of heads stays
+
+    def test_repository_change_keeping_progress(self):
+        self.progress_everywhere()
+        self.ok(*self.replace("--progress", "keep", repo=self.REPO2, proj="proj-1"))
+        d = self.data()
+        self.assertEqual(d["destination_history"][-1]["progress"], "keep")
+        self.assertEqual(d["head"]["revision"], "r1")
+        self.assertIn("summary: Outcome measured", self.state_out())
+
+    def test_repository_change_without_progress_needs_no_decision(self):
+        self.approve_batch(flow_batch())
+        self.ok(*self.replace(repo=self.REPO2, proj="proj-1"))
+        self.assertEqual(self.data()["destination"]["repo_remote"], self.REPO2)
+
+    def test_team_and_repository_change_needs_both_decisions(self):
+        self.published_in_two_milestones()
+        self.head("r1")
+        self.refused(*self.replace("--published", "replan", repo=self.REPO2), contains="--progress")
+        self.refused(*self.replace("--progress", "keep", repo=self.REPO2), contains="--published")
+        self.ok(*self.replace("--published", "replan", "--progress", "keep", repo=self.REPO2))
+        rec = self.data()["destination_history"][-1]
+        self.assertEqual((rec["published"], rec["progress"]), ("replan", "keep"))
 
 
 class TestRemovedIssues(ProgressCase):
