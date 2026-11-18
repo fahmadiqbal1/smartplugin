@@ -10,9 +10,12 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -2632,6 +2635,270 @@ class TestRedirectedWrites(PortfolioCase):
                 self.assertNotIn(canary, out)
         self.assertEqual(other_record.read_bytes(), before)
         self.assertTrue((self.pdir / "product.json").is_symlink())
+
+
+class TestConcurrency(PortfolioCase):
+    """Session binding is created exclusively; every writer, init and the mechanisms registry hold a lock."""
+
+    def setUp(self):
+        super().setUp()
+        self.init()
+        self.init(OTHER)
+        self.outside = self.tmp / "outside"
+        self.outside.mkdir()
+
+    def in_process(self, mod, argv):
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, self.env, clear=True), contextlib.redirect_stdout(out):
+            code = mod.main(argv)
+        return code, out.getvalue()
+
+    def instrumented(self, mod, argv, names, writer=None):
+        """Run main() with file_lock replaced by a fake that sets a flag, and `names` recording that flag."""
+        state = {"held": False, "calls": [], "locks": []}
+
+        @contextlib.contextmanager
+        def fake_lock(path, what=None):
+            state["locks"].append(Path(path).name)
+            state["held"] = True
+            try:
+                yield
+            finally:
+                state["held"] = False
+
+        def spy(name, fn):
+            def inner(*a, **k):
+                state["calls"].append((name, state["held"]))
+                return fn(*a, **k)
+            return inner
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(mod, "file_lock", fake_lock, create=True))
+            for n in names:
+                stack.enter_context(mock.patch.object(mod, n, spy(n, getattr(mod, n))))
+            if writer:
+                stack.enter_context(mock.patch.dict(mod.WRITERS, {writer: spy(writer, mod.WRITERS[writer])}))
+            code, out = self.in_process(mod, argv)
+        return code, out, state
+
+    def link(self, link, target):
+        try:
+            os.symlink(str(target), str(link))
+        except (OSError, NotImplementedError, AttributeError):
+            self.skipTest("symlinks not available")
+
+    # ---- session binding
+
+    def test_bind_never_replaces_a_binding_made_after_its_check(self):
+        self.ok("bind", OTHER, "--session", "s1")
+        mod = load_portfolio()
+        with mock.patch.object(mod, "session_bound", return_value=None):  # the check saw no binding yet
+            code, out = self.in_process(mod, ["bind", P, "--session", "s1"])
+        self.assertEqual(code, 3, out)
+        self.assertIn(f"is bound to {OTHER}", out)
+        self.assertEqual(self.ok("bound", "--session", "s1").strip(), OTHER)
+
+    def test_bind_race_with_the_same_product_is_a_noop(self):
+        self.ok("bind", P, "--session", "s1")
+        audits = len(self.data()["audit"])
+        mod = load_portfolio()
+        with mock.patch.object(mod, "session_bound", return_value=None):
+            code, out = self.in_process(mod, ["bind", P, "--session", "s1"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("already bound", out)
+        self.assertEqual(len(self.data()["audit"]), audits)
+
+    def test_bind_refuses_an_unreadable_binding(self):  # guard
+        f = self.root / "sessions" / "s1.json"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("{", encoding="utf-8")
+        self.refused("bind", P, "--session", "s1", contains="unreadable")
+        self.assertEqual(f.read_text(encoding="utf-8"), "{")
+
+    def test_bind_refuses_a_binding_that_is_a_dangling_link(self):
+        f = self.root / "sessions" / "s1.json"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        self.link(f, self.outside / "never.json")
+        mod = load_portfolio()
+        with mock.patch.object(mod, "session_bound", return_value=None):
+            code, out = self.in_process(mod, ["bind", P, "--session", "s1"])
+        self.assertEqual(code, 3, out)
+        self.assertIn("unreadable", out)
+        self.assertFalse((self.outside / "never.json").exists())
+
+    # ---- the transaction boundary
+
+    def test_writer_transaction_runs_inside_the_lock(self):
+        mod = load_portfolio()
+        code, out, st = self.instrumented(mod, ["head", P, "--revision", "r1"],
+                                          ["load", "check_session", "audit", "save"], writer="head")
+        self.assertEqual(code, 0, out)
+        for name in ("load", "check_session", "head", "audit", "save"):
+            flags = [held for n, held in st["calls"] if n == name]
+            self.assertTrue(flags, f"{name} was not called")
+            self.assertTrue(all(flags), f"{name} ran outside the lock: {st['calls']}")
+        self.assertEqual(st["locks"], [f"{P}.record.lock"])
+
+    def test_init_runs_inside_the_lock(self):
+        mod = load_portfolio()
+        code, out, st = self.instrumented(mod, ["init", "acme-new", "--name", "N", "--client", "C"], ["cmd_init"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(st["calls"], [("cmd_init", True)])
+        self.assertEqual(st["locks"], ["acme-new.record.lock"])
+
+    def test_verify_mechanism_runs_inside_the_registry_lock(self):
+        evidence = self.tmp / "connector-run.txt"
+        evidence.write_text("same request sent twice; one ticket\n", encoding="utf-8")
+        mod = load_portfolio()
+        code, out, st = self.instrumented(
+            mod, ["verify-mechanism", "--name", "m1", "--provider", "linear", "--evidence", str(evidence),
+                  "--by", LEAD], ["cmd_verify_mechanism"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(st["calls"], [("cmd_verify_mechanism", True)])
+        self.assertEqual(st["locks"], ["mechanisms.registry.lock"])
+
+    def test_uninitialised_product_is_refused_before_any_lock(self):  # guard
+        mod = load_portfolio()
+        code, out, st = self.instrumented(mod, ["head", "acme-missing", "--revision", "r1"], [])
+        self.assertEqual(code, 3, out)
+        self.assertIn("not initialised", out)
+        self.assertEqual(st["locks"], [])
+
+    def test_readers_take_no_lock(self):  # guard
+        mod = load_portfolio()
+        code, out, st = self.instrumented(mod, ["status", P], [])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(st["locks"], [])
+
+    def test_lock_gives_up_with_a_refusal(self):
+        mod = load_portfolio()
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            path = mod.lock_path(P)
+        with mod.file_lock(path, "product"):
+            with mock.patch.object(mod, "LOCK_WAIT_SECONDS", 0.3):
+                with self.assertRaises(mod.Refused) as cm:
+                    with mod.file_lock(path, "product acme-intake"):
+                        self.fail("the lock was granted twice")
+        self.assertIn("is busy", str(cm.exception))
+        with mod.file_lock(path, "product"):  # released: it can be taken again
+            pass
+        self.assertTrue(path.is_file())  # lock files are stable and never removed
+
+    def test_lock_folder_redirected_outside_the_state_root_refused(self):
+        shutil.rmtree(str(self.root / ".locks"), ignore_errors=True)  # the setUp commands may have created it
+        try:
+            os.symlink(str(self.outside), str(self.root / ".locks"), target_is_directory=True)
+        except (OSError, NotImplementedError, AttributeError):
+            self.skipTest("symlinks not available")
+        self.refused("head", P, "--revision", "r1", contains="outside")
+        self.assertEqual(os.listdir(str(self.outside)), [])
+        self.assertNotIn("head", self.data())
+
+    # ---- replacing files
+
+    def test_replace_retries_while_the_target_is_held(self):
+        mod = load_portfolio()
+        target = self.tmp / "target.txt"
+        real_replace, calls = os.replace, []
+
+        def flaky(src, dst):
+            calls.append(1)
+            if len(calls) <= 2:
+                raise PermissionError(13, "in use by another program")
+            return real_replace(src, dst)
+
+        with mock.patch.object(mod.os, "replace", flaky):
+            mod.write_text(target, "hello\n")
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(target.read_text(encoding="utf-8"), "hello\n")
+        self.assertFalse((self.tmp / "target.txt.tmp").exists())
+
+    def test_replace_gives_up_with_a_refusal_and_removes_the_temporary_file(self):
+        mod = load_portfolio()
+        target = self.tmp / "target.txt"
+        target.write_text("old\n", encoding="utf-8")
+
+        def held(src, dst):
+            raise PermissionError(13, "in use by another program")
+
+        with mock.patch.object(mod.os, "replace", held), mock.patch.object(mod, "REPLACE_WAIT_SECONDS", 0.2):
+            with self.assertRaises(mod.Refused) as cm:
+                mod.write_text(target, "new\n")
+        self.assertIn("another program holds it open", str(cm.exception))
+        self.assertEqual(target.read_text(encoding="utf-8"), "old\n")
+        self.assertFalse((self.tmp / "target.txt.tmp").exists())
+
+    @unittest.skipUnless(os.name == "nt", "a reader holding a file blocks replacement only on Windows")
+    def test_replace_while_a_reader_holds_the_file(self):
+        mod = load_portfolio()
+        target = self.pdir / "product.json"
+        fh = open(str(target), "rb")
+        timer = threading.Timer(0.3, fh.close)
+        timer.start()
+        try:
+            mod.write_text(target, "{}\n")
+        finally:
+            timer.join()
+            fh.close()
+        self.assertEqual(target.read_text(encoding="utf-8"), "{}\n")
+
+    def test_planted_temp_link_is_not_written_through(self):
+        x = self.outside / "x"
+        self.link(self.pdir / "product.json.tmp", x)
+        self.ok("head", P, "--revision", "r1")
+        self.assertFalse(x.exists())
+        record = self.pdir / "product.json"
+        self.assertTrue(record.is_file() and not record.is_symlink())
+        self.assertEqual(self.data()["head"]["revision"], "r1")
+
+    # ---- real processes
+
+    def test_writer_waits_for_a_held_lock(self):
+        mod = load_portfolio()
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            path = mod.lock_path(P)
+        with mod.file_lock(path, "product"):
+            child = subprocess.Popen([sys.executable, str(SCRIPT), "head", P, "--revision", "r1"],
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=self.env,
+                                     text=True, encoding="utf-8")
+            try:
+                time.sleep(2)
+                self.assertIsNone(child.poll(), "the writer did not wait for the lock")
+                self.assertNotIn("head", self.data())
+            except BaseException:
+                child.kill()
+                child.communicate()
+                raise
+        out, _ = child.communicate(timeout=60)
+        self.assertEqual(child.returncode, 0, out)
+        self.assertEqual(self.data()["head"]["revision"], "r1")
+
+    def spawn_all(self, commands):
+        children = [subprocess.Popen([sys.executable, str(SCRIPT), *c], stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, env=self.env, text=True, encoding="utf-8")
+                    for c in commands]
+        results = []
+        for c in children:
+            out, _ = c.communicate(timeout=120)
+            results.append((c.returncode, out))
+        return results
+
+    def test_parallel_writers_lose_nothing(self):
+        before = len(self.data()["audit"])
+        results = self.spawn_all([["attempt", P, "--action", "a", "--inputs", f"input {i}", "--result", "pass"]
+                                  for i in range(12)])
+        for code, out in results:
+            self.assertEqual(code, 0, out)
+        d = self.data()
+        self.assertEqual(len(d["attempt_log"]), 12)
+        self.assertEqual(len(d["audit"]), before + 12)
+
+    def test_parallel_inits_give_one_product(self):
+        results = self.spawn_all([["init", "acme-race", "--name", "N", "--client", "C"] for _ in range(2)])
+        self.assertEqual(sorted(code for code, _ in results), [0, 3], results)
+        for _, out in results:
+            self.assertNotIn("Traceback", out)
+        self.assertEqual(len(self.data("acme-race")["audit"]), 1)
 
 
 class TestRepoMarkerReconcile(JournalCase):

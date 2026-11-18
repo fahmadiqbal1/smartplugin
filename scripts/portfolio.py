@@ -14,7 +14,9 @@ Every refusal prints "REFUSED: <why>" and exits 3. "UNRESOLVED: <why>" exits 4 (
 Argparse usage errors exit 2.
 """
 import argparse
+import contextlib
 import copy
+import errno
 import hashlib
 import json
 import os
@@ -22,6 +24,7 @@ import re
 import secrets
 import shutil
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -39,6 +42,9 @@ DRAFT_TYPES = ("outcome", "enabler", "investigation")
 COVERS = ("ticket", "issue", "existing")
 DEST_FIELDS = ("repo_remote", "linear_team_id", "project_id", "repo_how", "project_how")
 NOOP = "noop"  # a writer returns this to skip the audit entry and the save
+LOCK_WAIT_SECONDS = 30  # how long a command waits for another portfolio.py command before refusing
+REPLACE_WAIT_SECONDS = 5  # how long a file replacement is retried while another program holds the target
+RETRY_SLEEP_SECONDS = 0.05
 
 
 class Refused(Exception):
@@ -132,11 +138,99 @@ def file_sha(p):
 
 # ------------------------------------------------------------------ persistence
 
+def lock_path(product=None):
+    """The lock file for a product's record (a product id), or for the mechanisms registry (no argument).
+
+    Lock files live in <state root>/.locks/, are never removed, and must not lead outside the state root.
+    A product id cannot contain '.', so the two kinds of name never collide."""
+    root = real(state_root())
+    base = Path(root) / ".locks"
+    f = base / (f"{product}.record.lock" if product else "mechanisms.registry.lock")
+    if not (is_inside(real(base), root) and is_inside(real(f), real(base))):
+        raise Refused(f"the lock folder {base} resolves outside the state root; refusing to use it")
+    return f
+
+
+def _try_lock(fd):
+    """Take the exclusive lock without waiting. True when taken, False when another process holds it."""
+    if os.name == "nt":
+        import msvcrt  # Windows only; unverified until CI's windows-latest job runs
+        try:
+            os.lseek(fd, 0, 0)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # one byte, which may lie past the end of the file
+        except OSError as e:
+            if e.errno in (errno.EACCES, getattr(errno, "EDEADLOCK", 36)):
+                return False
+            raise
+        return True
+    import fcntl
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def _unlock(fd):
+    try:
+        if os.name == "nt":
+            import msvcrt  # unverified until CI's windows-latest job runs
+            os.lseek(fd, 0, 0)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass  # closing the descriptor releases the lock anyway
+
+
+@contextlib.contextmanager
+def file_lock(path, what=None):
+    """Hold an exclusive lock on `path` for the block, waiting up to LOCK_WAIT_SECONDS for another command."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(path), os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o666)
+    locked = False
+    try:
+        deadline = time.monotonic() + LOCK_WAIT_SECONDS
+        while not _try_lock(fd):
+            if time.monotonic() >= deadline:
+                raise Refused(f"{what or path.name} is busy (another portfolio.py command holds it); try again")
+            time.sleep(RETRY_SLEEP_SECONDS)
+        locked = True
+        yield
+    finally:
+        if locked:
+            _unlock(fd)
+        os.close(fd)
+
+
 def write_text(path, text):
+    """Write the file by replacement. The temporary file is created exclusively, so a planted link is never
+    written through; the replacement is retried while another program (a reader, an editor, antivirus) holds
+    the target, which Windows reports as PermissionError."""
     tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+    if os.path.lexists(tmp):
+        try:
+            os.remove(tmp)
+        except OSError:
+            raise Refused(f"could not clear the temporary file {tmp.name}")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o666)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(text)
-    os.replace(tmp, path)
+    deadline = time.monotonic() + REPLACE_WAIT_SECONDS
+    while True:
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                raise Refused(f"could not replace {path.name}; another program holds it open")
+            time.sleep(RETRY_SLEEP_SECONDS)
 
 
 def record_file(pdir):
@@ -267,14 +361,19 @@ def effective_session(a):
     return env if SESSION_RE.fullmatch(env) else None
 
 
+def read_binding(f):
+    """The product a binding file names. A file that cannot be read, or is half written, is refused."""
+    try:
+        return json.loads(f.read_text(encoding="utf-8"))["product"]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Refused(f"session file {f} is unreadable")
+
+
 def session_bound(sid):
     f = session_file(sid)
     if not f.is_file():
         return None
-    try:
-        return json.loads(f.read_text(encoding="utf-8"))["product"]
-    except (ValueError, KeyError, TypeError):
-        raise Refused(f"session file {f} is unreadable")
+    return read_binding(f)
 
 
 def check_session(a, product):
@@ -297,7 +396,16 @@ def cmd_bind(a, pdir, data):
         raise Refused(f"session {sid} is bound to {cur}; use a fresh worker or a new session")
     f = session_file(sid)
     f.parent.mkdir(parents=True, exist_ok=True)
-    write_text(f, json.dumps({"product": a.product, "time": now()}) + "\n")
+    try:  # exclusive: a binding made since the check above is never replaced
+        fd = os.open(str(f), os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600)
+    except FileExistsError:
+        cur = read_binding(f)
+        if cur == a.product:
+            print(f"session {sid} is already bound to {a.product}")
+            return NOOP
+        raise Refused(f"session {sid} is bound to {cur}; use a fresh worker or a new session")
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(json.dumps({"product": a.product, "time": now()}) + "\n")
     print(f"session {sid} bound to {a.product}")
     return None
 
@@ -2314,18 +2422,25 @@ def main(argv=None):
         if a.cmd == "bound":
             cmd_bound(a)
         elif a.cmd == "init":
-            cmd_init(a)
+            product_dir(a.product)  # a bad id is refused before any lock file exists
+            with file_lock(lock_path(a.product), f"product {a.product}"):
+                cmd_init(a)
         elif a.cmd == "verify-mechanism":
-            cmd_verify_mechanism(a)
+            with file_lock(lock_path(), "the mechanisms registry"):
+                cmd_verify_mechanism(a)
         else:
             pdir = product_dir(a.product)
-            data = load(pdir)
-            check_session(a, a.product)
             if a.cmd in WRITERS:
-                if WRITERS[a.cmd](a, pdir, data) != NOOP:
-                    audit(data, a.cmd, vars_of(a))
-                    save(pdir, data)
+                record_file(pdir)  # refuse an uninitialised or linked product before taking a lock
+                with file_lock(lock_path(a.product), f"product {a.product}"):
+                    data = load(pdir)
+                    check_session(a, a.product)
+                    if WRITERS[a.cmd](a, pdir, data) != NOOP:
+                        audit(data, a.cmd, vars_of(a))
+                        save(pdir, data)
             else:
+                data = load(pdir)
+                check_session(a, a.product)
                 READERS[a.cmd](a, pdir, data)
     except Refused as e:
         print(f"REFUSED: {e}")
