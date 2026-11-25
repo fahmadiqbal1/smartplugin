@@ -2,7 +2,7 @@
 
 A Claude Code plugin that takes a Linear ticket to a pull request that is ready for the code owner. You type `/work PROJ-123`; the plugin makes one concise plan, delivers each goal test first, records the evidence, reviews once, and opens the pull request. Outward steps (push, pull request, Linear write) wait for your approval of the named batch, unless you have given the repository a one-time standing delivery policy (below). It lives in its own folder and adds nothing to the product repository.
 
-It builds on Addy Osmani's `agent-skills` plugin, which must be installed. That plugin decides how engineering work is done (spec, tests, review); this one governs the ticket, branch and pull request process.
+It builds on Addy Osmani's engineering skills, available either as the `agent-skills` Claude plugin or as the already installed standalone pack; one of them is enough, and no extra install is needed when its skills and reviewer agents are already advertised. Names are resolved to the exact advertised identifiers (`agent-skills:<name>`, else plain `<name>`). That pack decides how engineering work is done (spec, tests, review); this one governs the ticket, branch and pull request process.
 
 ## Model roles
 
@@ -18,7 +18,7 @@ Each agent starts its report with `model: <ID>`; it is checked once per launch s
 
 ## Install
 
-1. Install Addy's `agent-skills` plugin first.
+1. Have Addy's skills available: the `agent-skills` plugin OR the standalone pack (install the plugin only if neither is present).
 2. Preview, then register and install:
    ```
    bash install.sh

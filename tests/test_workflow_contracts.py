@@ -100,6 +100,13 @@ class Routing(Case):
         for rel in ENGINEERS + ("agents/documentation-steward.md",):
             self.assertIn("Skill", frontmatter(rel)[0]["tools"].split(", "), rel)
 
+    def test_advertised_identifiers_are_resolved_not_assumed(self):
+        rule = section(read(LEDGER), r"^## Identifier resolution")
+        self.has(rule, "EXACT identifier", "agent-skills:<name>", "unprefixed", "fahmad-pipeline:<name>", "never scan or preload",
+                 "never silently drop", "cannot authorize")
+        self.has(read(WORK), "Identifier resolution")
+        self.has(read(REVIEW), "Identifier resolution", "plain `code-reviewer` / `security-auditor`")
+
     def test_resume_uses_recorded_local_branch_and_approved_base(self):
         start, work = read(START), read(WORK)
         self.assertLess(start.index("ledger's recorded"), start.index("a GitHub branch or pull request linked"))
@@ -148,9 +155,9 @@ class Release(Case):
         self.assertEqual(bad, [])
 
     def test_versions_changelog_and_decision_agree(self):
-        self.assertEqual(json.loads(read(".claude-plugin/plugin.json"))["version"], "0.3.1")
-        self.assertEqual(json.loads(read(".claude-plugin/marketplace.json"))["plugins"][0]["version"], "0.3.1")
-        self.has(read("CHANGELOG.md"), "## 0.3.1 (2026-11-25)", "## 0.3.0 (2026-11-25)", "Autonomous routine delivery", "Rule 3",
+        self.assertEqual(json.loads(read(".claude-plugin/plugin.json"))["version"], "0.3.2")
+        self.assertEqual(json.loads(read(".claude-plugin/marketplace.json"))["plugins"][0]["version"], "0.3.2")
+        self.has(read("CHANGELOG.md"), "## 0.3.2 (2026-11-25)", "## 0.3.1 (2026-11-25)", "## 0.3.0 (2026-11-25)", "Autonomous routine delivery", "Rule 3",
                  "Restart Claude Code")
         self.has(section(read("DECISIONS.md"), r"^## 21\. "), "Autonomy", "Rule 3", "VERIFYING", "schema unchanged")
 

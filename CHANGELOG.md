@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.2 (2026-11-25)
+
+Installation-compatibility fix; no runtime, schema, guard, CI, model, tool or permission change.
+
+- Skill and agent names are logical references resolved to the exact advertised identifier: `agent-skills:<name>` if advertised, else the same plain `<name>` (standalone pack); pipeline-owned names prefer `fahmad-pipeline:<name>`. Applies to Skill calls and reviewer launches in `goal-ledger`, `/work` and `review-branch`; a missing method is reported, never silently dropped.
+- README accepts either the `agent-skills` plugin or the standalone pack.
+
 ## 0.3.1 (2026-11-25)
 
 - Restore on-demand skill access by including `Skill` in the engineer, planner and optional steward tool lists; keep other role permissions unchanged.

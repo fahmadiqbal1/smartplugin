@@ -6,7 +6,7 @@ argument-hint: "<TICKET-KEY>"
 
 Ticket: $ARGUMENTS
 
-The lead directs; you coordinate and the agents write the code. Select Addy's engineering skills on demand (`agent-skills:<name>`, loaded with the Skill tool, never restated): the ONE best-matching skill for the current step, never a set preloaded "just in case". The plugin root is two levels above this skill's base directory ("Base directory for this skill" is shown when it loads). Call scripts as `bash "<plugin root>/scripts/<name>.sh"`.
+The lead directs; you coordinate and the agents write the code. Select Addy's engineering skills on demand (`agent-skills:<name>`, loaded with the Skill tool, never restated): the ONE best-matching skill for the current step, never a set preloaded "just in case". Names in these files are logical references: resolve each to the EXACT advertised identifier before any Skill call or agent launch (`agent-skills:<name>` if advertised, else the same unprefixed `<name>`; see `goal-ledger` "Identifier resolution"). The plugin root is two levels above this skill's base directory ("Base directory for this skill" is shown when it loads). Call scripts as `bash "<plugin root>/scripts/<name>.sh"`.
 
 `/work` takes an existing, actionable ticket directly, and starts only that ticket, never the next one. `/onboard` and `/shape` are not a prerequisite: `/shape` is for work that is undefined or not yet covered by tickets.
 
