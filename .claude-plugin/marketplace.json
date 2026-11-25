@@ -8,7 +8,7 @@
   "plugins": [
     {
       "name": "fahmad-pipeline",
-      "version": "0.3.2",
+      "version": "0.3.3",
       "source": "./",
       "description": "Goal-driven, multi-model ticket-to-pull-request workflow with a clarity gate and an evidence ledger."
     }

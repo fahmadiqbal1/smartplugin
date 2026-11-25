@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.3 (2026-11-25)
+
+Routing fixes; no runtime, schema, guard, CI, model, tool or permission change.
+
+- `/onboard` and `/shape`: direct `/work` handover needs a defined outcome and actionable covering issues; closed or non-actionable coverage gets one consolidated owner decision (reopen or approve new coverage), never a silent reopen or duplicate.
+- `open-pr`: the PR-ready Linear update waits for exact-head green checks and all deliverables, then is built fresh, written once and read back.
+- `/work` resume: failed CI goes to remediation; green CI with no finalization record goes to one reconciliation row, even if all goals and actions are done.
+
 ## 0.3.2 (2026-11-25)
 
 Installation-compatibility fix; no runtime, schema, guard, CI, model, tool or permission change.
