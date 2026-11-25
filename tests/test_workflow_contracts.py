@@ -114,6 +114,20 @@ class DeliveryAndReview(Case):
         self.has(read(OPENPR), "Hosted CI is not required before the first push", "gh pr create --draft",
                  "Red or missing required checks: a blocker", "Never merge or enable auto-merge")
 
+    def test_interim_ci_checkpoint_and_resume_finalization(self):
+        work = read(WORK)
+        self.has(section(work, r"^\*\*4\. ", r"^\*\*5\. "), "INTERIM CI CHECKPOINT", "DRAFT PR", "dependency links",
+                 "independent unfinished work is runnable", "return to 2b")
+        self.has(section(work, r"^## Where to start", r"^## Stages"), "finalization for THIS head", "Resume 2b")
+        self.has(read(OPENPR), "FULL APPLICABLE", "gh pr ready --undo", "<base-ref>", "--base <base>")
+
+    def test_readback_and_mixed_audit_coverage(self):
+        text = read(LINEAR)
+        end = text.index("<!-- END TEAM FORMAT")
+        self.has(text[end:], "Readback against the expected result", "EXPECTED RESULT", "UNRELATED pre-existing content")
+        self.assertNotIn("EXPECTED RESULT", text[:end])
+        self.has(read("skills/shape/SKILL.md"), "cover=issue", "NEVER create a draft ticket")
+
     def test_required_findings_are_fixed_in_scope_with_targeted_rereview(self):
         review = read(REVIEW)
         self.has(review, 'do not ask "which fixes?"', "affected remediation diff", "At most two remediation rounds",
@@ -132,9 +146,10 @@ class Release(Case):
         self.assertEqual(bad, [])
 
     def test_versions_changelog_and_decision_agree(self):
-        self.assertEqual(json.loads(read(".claude-plugin/plugin.json"))["version"], "0.3.0")
-        self.assertEqual(json.loads(read(".claude-plugin/marketplace.json"))["plugins"][0]["version"], "0.3.0")
-        self.has(read("CHANGELOG.md"), "## 0.3.0 (2026-11-25)", "Autonomous routine delivery", "Rule 3", "Restart Claude Code")
+        self.assertEqual(json.loads(read(".claude-plugin/plugin.json"))["version"], "0.3.1")
+        self.assertEqual(json.loads(read(".claude-plugin/marketplace.json"))["plugins"][0]["version"], "0.3.1")
+        self.has(read("CHANGELOG.md"), "## 0.3.1 (2026-11-25)", "## 0.3.0 (2026-11-25)", "Autonomous routine delivery", "Rule 3",
+                 "Restart Claude Code")
         self.has(section(read("DECISIONS.md"), r"^## 21\. "), "Autonomy", "Rule 3", "VERIFYING", "schema unchanged")
 
     def test_runtime_paths_stay_protected_and_edited_files_stay_well_formed(self):

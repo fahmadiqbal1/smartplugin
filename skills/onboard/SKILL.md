@@ -70,7 +70,7 @@ The lead reviews it. Checkpoint, then `Next: hand over`.
 ## Step 6: Hand over
 Choose the route from the audit's "covering issue" column and tell the lead which one:
 - Every broken, missing or unverified step is already covered by an existing actionable ticket: hand over directly to `/work <TICKET-KEY>` for each (no `/shape`). A working step needs no ticket.
-- Some broken, missing or unverified step has no covering ticket, or the intended outcome is undefined: `/shape <product> <folder>/inputs/audit.md` for those gaps only. `/shape` reads the audit this way: a working step becomes `existing` cover in the batch (no ticket); a broken or missing step becomes a ticket; an unverified step becomes a verification or investigation ticket.
+- Some broken, missing or unverified step has no covering ticket, or the intended outcome is undefined: `/shape <product> <folder>/inputs/audit.md` for those gaps only. `/shape` reads the audit this way: a working step becomes `existing` cover in the batch (no ticket); a step with an existing covering issue becomes `issue` cover with that key (never a new ticket); only an uncovered broken or missing step becomes a ticket, and an uncovered unverified step a verification or investigation ticket.
 
 `/work` does not require this skill: it may be started on an existing ticket with no audit and no recorded profile.
 

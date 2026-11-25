@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.1 (2026-11-25)
+
+Bug fixes to the 0.3.0 delivery workflow; no runtime, schema, guard or CI change.
+
+- Interim CI checkpoint: a reviewed, locally verified diff may be published as a draft PR while remaining goals wait only for hosted CI or are blocked by that CI goal; no goal is verified early. After CI is green, `/work` resumes the dependents instead of finalizing.
+- Resume finalization: green CI with unfinished goals, draft PR or PR-ready ticket update routes back to 2b or 6/6c/7; waiting for the owner needs a finalization record for the current head.
+- Ticket readback compares with the expected result of the authorized patch (intended ticks and dates allowed, unrelated content unchanged); the verbatim team text is untouched.
+- A mixed `/onboard` audit maps every covered row to `cover=issue` with its key and creates no ticket for it.
+- `open-pr` runs the full applicable local suite when no valid saved result exists; a ready PR returns to draft before a push that needs new checks.
+- Review, commit summaries, size and progress use the freshly fetched `origin/<base>` (`<base-ref>`); `--base` keeps the short branch name.
+
 ## 0.3.0 (2026-11-25)
 
 Lean delivery workflow; quality controls kept. See DECISIONS.md 21.
