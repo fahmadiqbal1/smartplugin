@@ -3,7 +3,7 @@ name: goal-planner
 description: Default planner, on Opus 5.5. Reads a Linear ticket and its links, gives a clarity verdict (CLEAR, NEEDS CLARIFICATION, NOT ACTIONABLE), and breaks a clear ticket into delivery goals with contracts. Read-only.
 model: claude-opus-5-5
 effort: high
-tools: Read, Grep, Glob, Bash, WebFetch, ToolSearch, mcp__claude_ai_Linear__get_issue, mcp__claude_ai_Linear__list_comments, mcp__claude_ai_Linear__get_attachment, mcp__claude_ai_Linear__get_document
+tools: Read, Grep, Glob, Bash, WebFetch, ToolSearch, mcp__claude_ai_Linear__get_issue, mcp__claude_ai_Linear__list_comments, mcp__claude_ai_Linear__get_attachment, mcp__claude_ai_Linear__get_document, Skill
 skills:
   - goal-ledger
 ---

@@ -3,7 +3,7 @@ name: goal-planner-complex
 description: Planner for super complex tickets only, on Fable 5.2 at high effort. Started only when the lead approves it (the default planner is goal-planner on Opus 5.5). Reads a Linear ticket and its links, gives a clarity verdict (CLEAR, NEEDS CLARIFICATION, NOT ACTIONABLE), and breaks a clear ticket into delivery goals with contracts. Read-only.
 model: claude-fable-5-2
 effort: high
-tools: Read, Grep, Glob, Bash, WebFetch, ToolSearch, mcp__claude_ai_Linear__get_issue, mcp__claude_ai_Linear__list_comments, mcp__claude_ai_Linear__get_attachment, mcp__claude_ai_Linear__get_document
+tools: Read, Grep, Glob, Bash, WebFetch, ToolSearch, mcp__claude_ai_Linear__get_issue, mcp__claude_ai_Linear__list_comments, mcp__claude_ai_Linear__get_attachment, mcp__claude_ai_Linear__get_document, Skill
 skills:
   - goal-ledger
 ---

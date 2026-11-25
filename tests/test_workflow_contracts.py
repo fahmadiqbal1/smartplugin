@@ -97,6 +97,8 @@ class Routing(Case):
             self.assertEqual(frontmatter(rel)[0]["model"], model, rel)
         for rel in ENGINEERS:
             self.assertEqual(frontmatter(rel)[1], ["goal-ledger"], rel)
+        for rel in ENGINEERS + ("agents/documentation-steward.md",):
+            self.assertIn("Skill", frontmatter(rel)[0]["tools"].split(", "), rel)
 
     def test_resume_uses_recorded_local_branch_and_approved_base(self):
         start, work = read(START), read(WORK)

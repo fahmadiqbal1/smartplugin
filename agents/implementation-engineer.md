@@ -4,7 +4,7 @@ description: Implements exactly one goal from a contract, test first, within the
 model: claude-sonnet-5-5
 effort: high
 maxTurns: 120
-tools: Read, Grep, Glob, Edit, Write, Bash, PowerShell
+tools: Read, Grep, Glob, Edit, Write, Bash, PowerShell, Skill
 skills:
   - goal-ledger
 ---

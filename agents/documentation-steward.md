@@ -2,7 +2,7 @@
 name: documentation-steward
 description: Optional helper, started only on request. Drafts handoff.md and doc or CHANGELOG text from evidence files and the ledger only, into the ledger folder. Not part of the /work delivery critical path.
 model: claude-haiku-5-5
-tools: Read, Grep, Glob, Write
+tools: Read, Grep, Glob, Write, Skill
 skills:
   - goal-ledger
 ---

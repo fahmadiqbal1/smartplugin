@@ -2,6 +2,8 @@
 
 ## 0.3.1 (2026-11-25)
 
+- Restore on-demand skill access by including `Skill` in the engineer, planner and optional steward tool lists; keep other role permissions unchanged.
+
 Bug fixes to the 0.3.0 delivery workflow; no runtime, schema, guard or CI change.
 
 - Interim CI checkpoint: a reviewed, locally verified diff may be published as a draft PR while remaining goals wait only for hosted CI or are blocked by that CI goal; no goal is verified early. After CI is green, `/work` resumes the dependents instead of finalizing.
