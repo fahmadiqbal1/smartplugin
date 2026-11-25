@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.5 (2026-11-25)
+
+Finalization corrections only; no runtime, schema, guard, CI, model, tool or permission change.
+
+- `open-pr`: before returning an existing draft or interim PR to ready, its description is refreshed once with the final scope, testing and sanitized exact-head CI evidence (unrelated sections and the template preserved, no write when already current).
+- `open-pr`: after any authority wait and before ready, ticket update and finalization, the remote PR head is re-read and compared with the SHA whose checks passed; a change returns to CI gating. Ready uses the explicit PR number.
+
 ## 0.3.4 (2026-11-25)
 
 Clarification only; no runtime, schema, guard, CI, model, tool or permission change.

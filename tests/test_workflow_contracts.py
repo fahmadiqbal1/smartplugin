@@ -145,6 +145,15 @@ class DeliveryAndReview(Case):
         self.assertLess(step7.index("`gh pr ready`"), step7.index("write once"))
         self.assertLess(step7.index("write once"), step7.index("finalization record"))
         self.assertNotIn("post the Linear draft", read(OPENPR))
+        step5 = section(read(OPENPR), r"^5\. ", r"^6\. ")
+        self.assertNotIn("only the push", step5)
+        self.has(step5, "final description refresh in step 7")
+        self.has(step7, "refresh the existing PR description once", "sanitized exact-head CI evidence", "unrelated human- or bot-maintained sections",
+                 "skip the write when it is already current", "After any authority wait and immediately before ready", "re-read the remote head",
+                 "return to CI gating for the new head", "explicit PR number", "no atomic compare-and-swap", "stop and reconcile")
+        order = [step7.index(s) for s in ("this ready transition is covered", "refresh the existing PR description", "immediately before ready",
+                                          "`gh pr ready`", "write once", "re-check the head again", "finalization record")]
+        self.assertEqual(order, sorted(order))
 
     def test_stale_issue_coverage_is_not_handed_to_work(self):
         onboard, shape = section(read("skills/onboard/SKILL.md"), r"^## Step 6", r"^## "), section(read("skills/shape/SKILL.md"), r"^## Step 1", r"^## ")
@@ -176,9 +185,9 @@ class Release(Case):
         self.assertEqual(bad, [])
 
     def test_versions_changelog_and_decision_agree(self):
-        self.assertEqual(json.loads(read(".claude-plugin/plugin.json"))["version"], "0.3.4")
-        self.assertEqual(json.loads(read(".claude-plugin/marketplace.json"))["plugins"][0]["version"], "0.3.4")
-        self.has(read("CHANGELOG.md"), "## 0.3.4 (2026-11-25)", "## 0.3.3 (2026-11-25)", "## 0.3.2 (2026-11-25)", "## 0.3.1 (2026-11-25)", "## 0.3.0 (2026-11-25)", "Autonomous routine delivery", "Rule 3",
+        self.assertEqual(json.loads(read(".claude-plugin/plugin.json"))["version"], "0.3.5")
+        self.assertEqual(json.loads(read(".claude-plugin/marketplace.json"))["plugins"][0]["version"], "0.3.5")
+        self.has(read("CHANGELOG.md"), "## 0.3.5 (2026-11-25)", "## 0.3.4 (2026-11-25)", "## 0.3.3 (2026-11-25)", "## 0.3.2 (2026-11-25)", "## 0.3.1 (2026-11-25)", "## 0.3.0 (2026-11-25)", "Autonomous routine delivery", "Rule 3",
                  "Restart Claude Code")
         self.has(section(read("DECISIONS.md"), r"^## 21\. "), "Autonomy", "Rule 3", "VERIFYING", "schema unchanged")
 
