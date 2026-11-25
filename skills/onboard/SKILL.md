@@ -1,6 +1,6 @@
 ---
 name: onboard
-description: Establishes what an unfinished product should do and how far one chosen workflow is from usable, drafts a repository profile when none exists, and hands the gaps to /shape. Runs only when typed as /onboard.
+description: Establishes what an unfinished product should do and how far one chosen workflow is from usable, drafts a repository profile when none exists, and hands covered work to /work and uncovered gaps to /shape. Runs only when typed as /onboard.
 argument-hint: "<product-id> <path to the local repository> [workflow to recover]"
 disable-model-invocation: true
 ---
@@ -68,10 +68,12 @@ Write `<folder>/inputs/audit.md`. Its first line is the product's canary. It hol
 The lead reviews it. Checkpoint, then `Next: hand over`.
 
 ## Step 6: Hand over
-`Next: /shape <product> <folder>/inputs/audit.md`. Tell the lead how `/shape` will read it:
-- a working step becomes `existing` cover in the batch (no ticket);
-- a broken or missing step becomes a ticket;
-- an unverified step becomes a verification or investigation ticket.
+First read each covering issue's current status (Linear, read-only); an issue is actionable only if it is open and not closed, cancelled, duplicate or otherwise non-actionable. Choose the route from the audit's "covering issue" column and tell the lead which one:
+- The intended outcome is defined and every broken, missing or unverified step is covered by an existing actionable issue: hand over directly to `/work <TICKET-KEY>` for each (no `/shape`). A working step needs no ticket.
+- **Stale coverage:** a broken, missing or unverified step whose covering issue is closed, cancelled or otherwise non-actionable (or whose status could not be verified) is not covered. Flag the affected rows and their issue keys, and ask the lead ONE consolidated decision: reopen an existing issue, or approve appropriate new coverage. Never silently reopen, create a duplicate or pass such an issue to `/work`; only the lead's explicit decision authorizes reopening the named existing issue (this skill executes no reopen: record the authorized next action and handoff, and verify the issue is actionable before `/work`), while proposed NEW coverage still follows `/shape`'s draft and batch approval flow.
+- Some broken, missing or unverified step has no covering issue, or the intended outcome is undefined: `/shape <product> <folder>/inputs/audit.md` for those gaps only. `/shape` reads the audit this way: a working step becomes `existing` cover in the batch (no ticket); a step with an existing actionable covering issue becomes `issue` cover with that key (never a new ticket); only an uncovered broken or missing step becomes a ticket, and an uncovered unverified step a verification or investigation ticket.
+
+`/work` does not require this skill: it may be started on an existing ticket with no audit and no recorded profile.
 
 ## Hard rules
 - Nothing in the product repository is changed.

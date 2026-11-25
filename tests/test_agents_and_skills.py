@@ -26,13 +26,12 @@ RECOVERY = FIXTURES / "recovery-app"
 PORTFOLIO = ROOT / "scripts" / "portfolio.py"
 BASE_COMMIT = "157cda3"
 
+# The 0.3.0 lean-workflow change (DECISIONS.md 21) intentionally edits the workflow skills,
+# agents and rules/git-workflow.md, so those paths are no longer in this snapshot. The
+# protected hooks, settings, runtime scripts and install paths stay.
 UNTOUCHED = [
-    "agents/goal-planner.md", "agents/goal-planner-complex.md",
-    "agents/implementation-engineer.md", "agents/documentation-steward.md",
-    "agents/orchestrator.md",
-    "skills/work", "skills/linear-ticket", "skills/goal-ledger", "skills/start-ticket",
-    "skills/sync-branch", "skills/open-pr", "skills/review-branch", "skills/compare-branches",
-    "hooks", "settings", "rules", "repos/TEMPLATE.md",
+    "skills/sync-branch", "skills/compare-branches",
+    "hooks", "settings",
     "scripts/ledger.py", "scripts/model-audit.sh", "scripts/find-python.sh",
     "scripts/detect-base.sh", "scripts/branch-overlap.sh", "scripts/pr-threads.sh",
     "install.sh",

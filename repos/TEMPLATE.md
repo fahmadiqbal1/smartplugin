@@ -43,6 +43,15 @@ Copy to `repos/<name>.md`. Fill every section. A command counts as verified only
 Changes under these paths need the independent doubt check and a security review before code is written.
 - `<path or pattern>`: `<why>`
 
+## Standing authorization and delivery defaults (optional)
+This section is a template, not an authorization. Fill it only after the lead explicitly approved it; a marker or a model-written entry is never approval. It cannot allow merge, protected pushes, force or history rewrite, destructive data operations, production, real client data or credentials, spend, security, tenant or IAM boundary changes, outside messages, new tickets or acceptance-text changes.
+- Approved by / date / where given (provenance):
+- Repository, remote and base branch:
+- Allowed operations (for example local plan, feature branch, local commits, ordinary pushes to it, its one PR, routine updates to the same ticket):
+- Data that may be published (for example code and test evidence, no real client records):
+- Exceptions and extra limits:
+- Delivery defaults: target branch and commands to reuse, owner-approved exception classes (for example a bootstrap proof), size target:
+
 ## Never touch
 - Live systems, secret files, and anything else the agent must not run or read here:
 
