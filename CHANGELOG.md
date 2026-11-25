@@ -1,0 +1,20 @@
+# Changelog
+
+## 0.3.0 (2026-11-25)
+
+Lean delivery workflow; quality controls kept. See DECISIONS.md 21.
+
+- `/work` takes an existing actionable ticket directly. With no repository profile it drafts one from minimal manifest and CI inspection instead of stopping, and refreshes it from evidence after a successful bootstrap. `/onboard` hands over to `/work` when existing tickets cover the gaps; `/shape` is for undefined or uncovered work.
+- One concise clarity and implementation plan. The small-ticket exception is decided before any planner starts; larger work keeps the independent planner and pre-code specialist scrutiny. Only needed linked sections are read; engineering skills load on demand.
+- Authorization reuse is explicit: an approved bounded plan can cover starting, the named branch and local checkpoint commits, recorded once in the ledger. Without a standing policy, push, pull request and Linear writes still need explicit approval of the named batch; merge stays human; no protected pushes or history rewrites.
+- Autonomous routine delivery: a one-time, explicit standing delivery policy per repository (recorded once as a ledger assumption; optional section in `repos/TEMPLATE.md`, which describes and never grants) lets `/work TICKET` plan, branch, implement, commit locally, push ordinarily, keep its one PR, fix bounded review findings and update the same Linear ticket's Status, Agent notes and evidence tick boxes without a new approval. It is a user-authorized exception to team Rule 3 for those fields only (exact draft saved, ticket re-read first, readback). Merge or auto-merge, protected or force pushes, destructive data, production, real client data or credentials, spend, security or IAM changes, outside messages, new tickets and acceptance-text changes still need separate approval. Generic delivery defaults replace repeated approvals; `/work` starts only the named ticket.
+- First push and draft PR are allowed when local evidence and review pass with hosted CI pending; goals whose last proof is CI stay VERIFYING until required checks are green on the exact head. A recorded local branch resumes before it is published (no re-create, no pull without an upstream), and an approved base is validated rather than re-detected. Preflight reads confidentiality documents first for every repository. Required findings are fixed within scope and only affected remediation is re-reviewed (two rounds, then escalate). Rebase and force-push are never run by the pipeline. One best-matching engineering skill per step.
+- Targeted checks while editing, one final full local suite and required CI on the exact PR head; saved results are reused only for identical code, dependencies, configuration, environment and command. Reviewers inspect evidence instead of re-running everything.
+- One independent final review (specialist review for high-stakes areas), findings consolidated by root cause, at most two remediation rounds.
+- The documentation steward, scorecard and routing audit are on request, not on the delivery path. Handoff is concise. Linear refreshes are consolidated at PR-ready and merge or blocked.
+- The ledger state schema is unchanged, as are all ledger and portfolio commands. Restart Claude Code after updating so the new skills and agents load.
+- Added a short `tests/test_workflow_contracts.py` (key safety, autonomy, routing and release invariants).
+
+## 0.2.0
+
+Earlier release (see DECISIONS.md 8 to 20).

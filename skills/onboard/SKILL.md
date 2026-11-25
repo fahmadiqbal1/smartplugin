@@ -1,6 +1,6 @@
 ---
 name: onboard
-description: Establishes what an unfinished product should do and how far one chosen workflow is from usable, drafts a repository profile when none exists, and hands the gaps to /shape. Runs only when typed as /onboard.
+description: Establishes what an unfinished product should do and how far one chosen workflow is from usable, drafts a repository profile when none exists, and hands covered work to /work and uncovered gaps to /shape. Runs only when typed as /onboard.
 argument-hint: "<product-id> <path to the local repository> [workflow to recover]"
 disable-model-invocation: true
 ---
@@ -68,10 +68,11 @@ Write `<folder>/inputs/audit.md`. Its first line is the product's canary. It hol
 The lead reviews it. Checkpoint, then `Next: hand over`.
 
 ## Step 6: Hand over
-`Next: /shape <product> <folder>/inputs/audit.md`. Tell the lead how `/shape` will read it:
-- a working step becomes `existing` cover in the batch (no ticket);
-- a broken or missing step becomes a ticket;
-- an unverified step becomes a verification or investigation ticket.
+Choose the route from the audit's "covering issue" column and tell the lead which one:
+- Every broken, missing or unverified step is already covered by an existing actionable ticket: hand over directly to `/work <TICKET-KEY>` for each (no `/shape`). A working step needs no ticket.
+- Some broken, missing or unverified step has no covering ticket, or the intended outcome is undefined: `/shape <product> <folder>/inputs/audit.md` for those gaps only. `/shape` reads the audit this way: a working step becomes `existing` cover in the batch (no ticket); a broken or missing step becomes a ticket; an unverified step becomes a verification or investigation ticket.
+
+`/work` does not require this skill: it may be started on an existing ticket with no audit and no recorded profile.
 
 ## Hard rules
 - Nothing in the product repository is changed.

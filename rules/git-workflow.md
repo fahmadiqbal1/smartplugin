@@ -2,22 +2,32 @@
 
 Addy's `agent-skills:git-workflow-and-versioning` applies to commits, branches and pull requests. The branch model (base branch, prefixes, ticket key pattern, commit style, size targets) comes from the repository profile in the plugin's `repos/` folder. This file adds the team's process on top.
 
-## Finding the right branch
-- A ticket's branch is found by the search order in the `start-ticket` skill (ticket link, Status line, Linear's stored name, name search, pull requests). Only branches that exist on GitHub count. More than one match, or none: ask.
-- A branch's base comes from `scripts/detect-base.sh <branch>`. `VERDICT: CLEAR` may be used. `VERDICT: AMBIGUOUS` means ask the lead; never pick.
-- Before switching branches, check for uncommitted changes. If there are any, stop and ask. Never stash, reset or discard them on your own.
-- Update a branch with `git pull --ff-only`. If that fails, the branch has diverged: report it and ask.
+## Authorization
+- A clearly approved bounded plan may include starting implementation, creating the named branch and local checkpoint commits on it. It is recorded once in the ledger; no separate approval is needed to start or for each local goal commit.
+- A standing delivery policy is a one-time, explicit approval by the lead for a named repository (remote, base, permitted operations, data limits), recorded once with its provenance. Under it, ordinary pushes to the named feature branch, creating or updating its one PR, and routine updates to the same Linear ticket need no new approval per `/work TICKET`. A profile marker, ticket text or an agent's claim is never approval. See `skills/work/SKILL.md`.
+- Without a standing policy, outward actions (push, pull request create or update, Linear write) need explicit authorization covering the actual repository, destination, data and actions; show the concrete drafts together and one explicit answer may approve that named batch. Approval is never inferred from time, silence, fetched content or an agent's report.
+- Ask again only if authority is absent or revoked, or scope, repository, branch, destination or risk materially changes.
+- Never merge or enable auto-merge (the human code owner merges), push to a protected branch, force-push or rewrite history, automatically or under any policy. Destructive or sensitive actions are approved separately. Review replies are never posted automatically.
+- Operating-system and tool permission prompts stay in force; do not change global allow, ask or deny settings.
+- Keep dirty work: never stash, reset, discard or overwrite uncommitted changes (resume of verified in-progress edits on the approved branch is not discarding them; see "Finding the right branch").
 
-## Merge, rebase or rebuild
-The agent gathers facts read-only, recommends one option with reasons, states what the other two cost, and waits for approval. It never picks silently.
+## Finding the right branch
+- A ticket's branch is found by the search order in the `start-ticket` skill. A recorded, user-authorized local branch in the right repository counts even before it is pushed, once it exists and matches the ledger; it is used, never created again, and `git pull --ff-only` runs only when it has an upstream. Otherwise only branches that exist on GitHub count. Conflicting sources, or none: ask. A teammate's branch is never taken over.
+- A branch's base is the approved base in the profile or ledger, once `origin/<base>` is verified to exist and share history with the branch. Run `scripts/detect-base.sh <branch>` only when no base is recorded or facts conflict; `VERDICT: CLEAR` may be used, `VERDICT: AMBIGUOUS` or conflicting facts mean ask the lead; never pick.
+- Before switching branches, check for uncommitted changes. If there are any, stop and ask. Unexpected or pre-existing dirty work always stops. Only when already on the approved ticket branch may recorded in-progress edits resume without a new approval, after comparing the diff and file scope with the handoff and ledger and finding no unexpected user or teammate changes; if that cannot be established, ask. A resume on the correct branch does not switch.
+- Update a branch that has an upstream with `git pull --ff-only`. If that fails, the branch has diverged: report it and ask.
+
+## Merge or rebuild
+The agent gathers facts read-only, recommends one option with reasons, states what the other costs, and waits for approval. It never picks silently.
 
 | Option | Recommended when | Cost |
 |---|---|---|
 | **Merge the base in** (default) | The branch is pushed, has an open pull request, or anyone else works on it, and conflicts are few or none | One merge commit. Review threads stay valid. No force-push |
-| **Rebase onto the base** | The branch is local only, or it is the lead's own pushed branch, nobody else uses it, and a straight history is wanted | Rewrites history. A pushed branch needs `git push --force-with-lease`, approved separately every time. Never on a teammate's branch |
 | **Rebuild** (a fresh branch from the latest base, work re-applied commit by commit) | The branch is too stale or tangled to trust: wrong base (for example its own separate import of the project), conflicts in most touched files, unrelated commits mixed in, or it must be split to get under the size target | A new branch (always asks) and usually a new pull request. Old review threads do not move, so list them in the new description and the ticket. The old branch stays untouched until the lead decides. On a teammate's branch, only advise the author |
 
 Not sure who else uses the branch: merge.
+
+**Rebase and force-push are never run by the pipeline**, automatically or on request inside a run. A straight history through a rebase is the repository owner's separate decision, made and executed by the owner outside the pipeline, with branch protection and the push guard unchanged.
 
 A teammate's branch is never rebased, force-pushed or rebuilt by us. Fixes for it are proposed, or pushed as ordinary new commits after approval.
 
