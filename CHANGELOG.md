@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.4 (2026-11-25)
+
+Clarification only; no runtime, schema, guard, CI, model, tool or permission change.
+
+- `open-pr`: a standing policy must match the whole named batch (push, PR create or update, draft or ready transition); only the authorized subset runs. Before `gh pr ready`, the transition must be covered by the standing PR-lifecycle policy or prior approval, else only that authority is asked.
+
 ## 0.3.3 (2026-11-25)
 
 Routing fixes; no runtime, schema, guard, CI, model, tool or permission change.

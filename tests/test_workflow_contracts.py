@@ -139,6 +139,9 @@ class DeliveryAndReview(Case):
         step6, step7 = (re.search(p, read(OPENPR), re.M | re.S).group(0) for p in (r"^6\. .*?^7\. ", r"^7\. .*?^Run every"))
         self.has(step6, "No PR-ready Linear draft, write or tick")
         self.has(step7, "exact-head mandatory checks are green AND every deliverable exists", "fresh description and comments")
+        self.has(section(read(OPENPR), r"^5\. ", r"^6\. "), "WHOLE named batch", "push-only approval does not authorize")
+        self.has(step7, "this ready transition is covered", "draft-only approval does not authorize ready")
+        self.assertLess(step7.index("this ready transition is covered"), step7.index("`gh pr ready`"))
         self.assertLess(step7.index("`gh pr ready`"), step7.index("write once"))
         self.assertLess(step7.index("write once"), step7.index("finalization record"))
         self.assertNotIn("post the Linear draft", read(OPENPR))
@@ -173,9 +176,9 @@ class Release(Case):
         self.assertEqual(bad, [])
 
     def test_versions_changelog_and_decision_agree(self):
-        self.assertEqual(json.loads(read(".claude-plugin/plugin.json"))["version"], "0.3.3")
-        self.assertEqual(json.loads(read(".claude-plugin/marketplace.json"))["plugins"][0]["version"], "0.3.3")
-        self.has(read("CHANGELOG.md"), "## 0.3.3 (2026-11-25)", "## 0.3.2 (2026-11-25)", "## 0.3.1 (2026-11-25)", "## 0.3.0 (2026-11-25)", "Autonomous routine delivery", "Rule 3",
+        self.assertEqual(json.loads(read(".claude-plugin/plugin.json"))["version"], "0.3.4")
+        self.assertEqual(json.loads(read(".claude-plugin/marketplace.json"))["plugins"][0]["version"], "0.3.4")
+        self.has(read("CHANGELOG.md"), "## 0.3.4 (2026-11-25)", "## 0.3.3 (2026-11-25)", "## 0.3.2 (2026-11-25)", "## 0.3.1 (2026-11-25)", "## 0.3.0 (2026-11-25)", "Autonomous routine delivery", "Rule 3",
                  "Restart Claude Code")
         self.has(section(read("DECISIONS.md"), r"^## 21\. "), "Autonomy", "Rule 3", "VERIFYING", "schema unchanged")
 
