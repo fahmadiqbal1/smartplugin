@@ -815,6 +815,20 @@ class TestSelection(RunCase):
 
 
 class TestDispatchAndValidation(RunCase):
+    def test_reapproval_metadata_alone_does_not_count_as_work_progress(self):
+        self.write_profile(features="ACME-1")
+        self.make_goal("ACME-1")
+        self.lg("plan-approved", PROFILE, "ACME-1", "--version", "1", "--approved-by", "owner standing scope",
+                "--standing-note", "existing scoped delivery authority")
+        def reapprove():
+            self.lg("plan-approved", PROFILE, "ACME-1", "--version", "1", "--approved-by", "different label",
+                    "--standing-note", "same scoped delivery authority, reworded")
+            return self.ok()
+        self.responses = [reapprove]
+        self.go(once=True)
+        self.assertFalse(self.dispatches()[0]["outcome"]["progress"])
+        self.assertEqual(self.record()["attempt_log"][0]["result"], "fail")
+
     def test_plan_approval_alone_counts_as_work_progress(self):
         self.write_profile(features="ACME-1")
         self.make_goal("ACME-1")

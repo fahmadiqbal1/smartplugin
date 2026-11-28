@@ -833,8 +833,10 @@ def work_state(ctx, ticket):
         return None
     if data is None:
         return None
-    fields = ("plan", "goals", "slices", "findings", "integrated", "ticket_state")
-    return canonical_digest({key: data.get(key) for key in fields})
+    fields = ("goals", "slices", "findings", "integrated", "ticket_state")
+    state = {key: data.get(key) for key in fields}
+    state["plan_version"] = (data.get("plan") or {}).get("version")
+    return canonical_digest(state)
 
 
 def completion_problems(ld):
