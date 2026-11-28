@@ -28,7 +28,7 @@ Skill and agent names in these files are logical references; a tool call must us
 ## States and transitions
 
 PENDING -> READY (all dependencies VERIFIED) -> IN_PROGRESS (plan approved; the approval may cover starting, see below) -> VERIFYING -> VERIFIED.
-- VERIFYING -> IN_PROGRESS is a remediation. Two allowed; a third is refused: move to BLOCKED and ask the lead.
+- VERIFYING -> IN_PROGRESS is a remediation. Manual plans allow two before BLOCKED; standing plans use the runner's contextual diagnosis/replanning and persistent-failure hold. Counts remain evidence, not an arbitrary ceiling on autonomous repair.
 - VERIFIED needs `--revision <the commit the proof ran on>` and, for every Proof line, evidence bound to that same revision (with its command), the latest of those not a fail. Evidence recorded at another revision, or without one, is stale and refused. A goal whose last Proof line is hosted CI stays VERIFYING while its locally verified commit is pushed; it becomes VERIFIED only when CI is recorded green on the exact PR head. At an interim CI checkpoint (`/work` stage 4) a goal blocked by that CI goal stays PENDING; no new state is added. Save the bounded next action, and later the finalization record for a head (head, settled goals, PR-ready state, ticket readback or held/unavailable/not requested), with `next` or `assume`; a new head invalidates that record.
 - any -> BLOCKED needs `--reason`. BLOCKED -> READY when unblocked.
 - any -> DEFERRED needs `--reason` and `--approved-by` (the lead).

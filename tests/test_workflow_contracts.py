@@ -99,13 +99,16 @@ class Routing(Case):
         for rel in (WORK,) + ENGINEERS:
             self.assertIn("ONE best-matching", read(rel), rel)
 
-    def test_roles_models_and_skills_are_unchanged(self):
+    def test_role_models_are_unchanged_and_context_is_scoped(self):
         models = dict(zip((ORCH,) + ENGINEERS + ("agents/documentation-steward.md",),
                           ("claude-opus-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5")))
         for rel, model in models.items():
             self.assertEqual(frontmatter(rel)[0]["model"], model, rel)
         for rel in ENGINEERS:
-            self.assertEqual(frontmatter(rel)[1], ["goal-ledger"], rel)
+            self.assertEqual(frontmatter(rel)[1], [], rel)
+        self.assertEqual(frontmatter(ORCH)[1], ["work", "goal-ledger"])
+        self.assertEqual(frontmatter("agents/documentation-steward.md")[1], [])
+        self.assertEqual(frontmatter("agents/product-shaper.md")[1], [])
         for rel in ENGINEERS + ("agents/documentation-steward.md",):
             self.assertIn("Skill", frontmatter(rel)[0]["tools"].split(", "), rel)
 

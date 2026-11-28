@@ -1,7 +1,10 @@
 """Tests for scripts/ledger.py. Run: python -m unittest discover -s tests -v
 
-Each test drives the real command line against a temporary state root.
+Domain tests call the real CLI handler; startup tests retain real processes. Each test has an isolated state root.
 """
+import contextlib
+import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -9,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "ledger.py"
 REPO = "example-repo"
@@ -20,6 +24,8 @@ EV = ["--revision", REV_A, "--command", CMD]
 
 
 class LedgerCase(unittest.TestCase):
+    process_cli = False
+
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
@@ -27,13 +33,23 @@ class LedgerCase(unittest.TestCase):
         self.state = self.tmp / "state"
         self.env = dict(os.environ, FAHMAD_PIPELINE_STATE=str(self.state))
         self.tdir = self.state / REPO / T
+        if not self.process_cli:
+            spec = importlib.util.spec_from_file_location("ledger_cli_under_test", SCRIPT)
+            self.tool = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(self.tool)
 
     def run_cli(self, *args):
-        p = subprocess.run(
-            [sys.executable, str(SCRIPT), *args],
-            capture_output=True, text=True, env=self.env, encoding="utf-8",
-        )
-        return p.returncode, p.stdout + p.stderr
+        if self.process_cli:
+            p = subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True,
+                               env=self.env, encoding="utf-8")
+            return p.returncode, p.stdout + p.stderr
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, self.env, clear=True), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = self.tool.main([os.fsdecode(arg) for arg in args])
+            except SystemExit as error:
+                code = error.code or 0
+        return code, out.getvalue() + err.getvalue()
 
     def ok(self, *args):
         code, out = self.run_cli(*args)
@@ -90,6 +106,8 @@ class LedgerCase(unittest.TestCase):
 
 
 class TestInit(LedgerCase):
+    process_cli = True
+
     def test_init_creates_folder_and_files(self):
         self.init()
         for name in ("ledger.md", "ledger.json", "handoff.md"):

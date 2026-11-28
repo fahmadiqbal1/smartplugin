@@ -113,7 +113,7 @@ class RunCase(unittest.TestCase):
         self.prs = {}
         # what the observers report: the GitHub account, the native Claude account and the Linear viewer and team
         self.identity = {"account": "owner-acct", "orgs": {"owner-acct", "acme-org"}, "capabilities": {"git", "github"},
-                         "unverified": dict(dr.UNVERIFIED)}
+                         "unverified": {}}
         self.claude = {"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty",
                        "email": "owner@acme.test"}
         self.env = {dr.adapters.LINEAR_KEY_ENV: LINEAR_KEY}  # the explicit runtime key of the injected environment
@@ -815,6 +815,35 @@ class TestSelection(RunCase):
 
 
 class TestDispatchAndValidation(RunCase):
+    def test_plan_approval_alone_counts_as_work_progress(self):
+        self.write_profile(features="ACME-1")
+        self.make_goal("ACME-1")
+        def approve():
+            self.lg("plan-approved", PROFILE, "ACME-1", "--version", "1", "--approved-by", "owner standing scope",
+                    "--standing-note", "existing scoped delivery authority")
+            return self.ok()
+        self.responses = [approve]
+        self.go(once=True)
+        self.assertTrue(self.dispatches()[0]["outcome"]["progress"])
+        self.assertEqual(self.record()["attempt_log"][0]["result"], "pass")
+
+    def test_checkpoint_notes_and_routing_metadata_do_not_count_as_work_progress(self):
+        self.write_profile(features="ACME-1")
+        self.make_goal("ACME-1")
+        def note():
+            self.lg("next", PROFILE, "ACME-1", "--action", "still working")
+            return self.ok()
+        def routing():
+            self.lg("route", PROFILE, "ACME-1", "--agent", "orchestrator", "--expected", "claude-opus-5-5",
+                    "--reported", "claude-opus-5-5", "--source", "self-report")
+            return self.ok()
+        self.responses = [note, routing]
+        for _ in range(2):
+            self.go(once=True)
+        self.assertEqual([e["outcome"]["progress"] for e in self.dispatches()], [False, False])
+        self.assertEqual([e["result"] for e in self.record()["attempt_log"]], ["fail", "fail"])
+        self.assertEqual(self.record()["delivery_run"]["diagnoses"]["ACME-1"]["state"], "pending")
+
     def test_exact_worker_argv_contract_and_intent_recorded_before_the_run(self):
         seen = {}
 

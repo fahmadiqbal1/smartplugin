@@ -1,63 +1,11 @@
 #!/usr/bin/env python3
-"""Headless SERIAL delivery runner for the fahmad-pipeline (source intake through integrated acceptance). Python 3.9, standard library only.
+"""Scoped serial feature delivery. Python 3.9+, standard library only.
 
-One live writer per product AND per repository (two products on one repo conflict). Identity is OBSERVED, never taken
-from the profile or the environment, which only say what is expected: the GitHub login and organisations with
-read-only `gh api`, the Claude account with the native `claude auth status --json`, and the Linear viewer and team
-through the Linear adapter (always: the worker is given the ticket's text, a READ; a ticket update is a separate,
-separately granted WRITE). A mismatch holds BEFORE any source or ticket text is shared; only match or mismatch is
-reported, never the account details. Process groups (`os.killpg`) make the headless runner POSIX-only; elsewhere the
-default process helper returns an explicit unsupported-platform result and the run stops UNSUPPORTED (manual `/work`
-is unaffected). The checkout's origin remote (fetch AND push) is bound to
-the recorded destination before any file body is read or any worker starts. Dirty-file bodies are hashed only for
-paths the run is authorized to touch; links, secret-like and foreign paths are metadata only.
-
-The WORKER (the plugin's /work workflow through the Claude CLI, fixed argv, no shell, no permission-bypass flag) does
-LOCAL edits and commits only. It runs with no MCP servers, with background tasks disabled for that child only, with a
-per-run deny list for pushes and for `gh` writes, and with a JSON schema for its report. That is defense in depth,
-not a sandbox: the controller never treats the worker's report as an outward receipt and never infers "no pending
-mutation" from an exit code. Because the worker has no MCP, the controller hands it the ticket's CURRENT definition
-and every comment in the contract, read with the runtime Linear key (a prerequisite: without it the run stops before
-the first dispatch), with a digest and version (see `requirements`). The prompt goes to the worker on stdin, so no
-ticket length meets the operating system's argument limit and nothing is cut. Every OUTWARD write is made by this
-controller through scripts/delivery_adapters.py, with its intent journaled BEFORE the mutation, its outcome read
-back from the service (never from the mutation answer), and every unresolved intent reconciled by read-back before
-any retry. `requested`, `enqueued` and `unknown` are never `merged`.
-
-Publication (this build): the controller pushes the exact proved local head to the slice's OWNED, ticket-bound feature
-branch with an ordinary push to the explicit approved repository (never the base, the default or another protected or
-foreign branch, never over a remote head that moved), opens ONE draft pull request that carries the non-closing
-reference `Refs <KEY>` (no closing keyword in any title, body or commit message), records the pull request the SERVICE
-reports in the ledger, and marks it ready only when the review and the checks of that very head are in. Covered merge and narrow Linear completion use the gated integration path below; without those grants a ready PR waits for the code owner.
-
-The batch scope is frozen in the journal when the batch starts (operations, models, shared data, merge gates): a
-changed profile may narrow it, a widening holds until `resume --scope`. Selection is serial: the current feature is
-finished (all slices, reviews, waits, merge, integrated acceptance, ticket) before another one is started; a waiting,
-ready, paused or blocked current feature stops the run, it is never skipped.
-
-Merge (when explicitly granted; see delivery_gates.py): covered authority, correct accounts, base and
-repository, current local proof, successful required checks from the expected apps, a completed review of the final
-head by each required reviewer, resolved conversations, every finding fixed, the mandated human approval, and
-verified classic strict up-to-date enforcement for administrators too, without unverified overlapping rulesets. Then ONE ordinary merge commit through
-`gh api --method PUT repos/{owner}/{repo}/pulls/{n}/merge --input -` carrying the expected head sha. After a read-back
-confirmed merge, inclusion of every merge and fix commit in the base branch and the required post-merge checks are
-verified from the service before the ledger is completed and the Linear ticket is moved with a narrow state change.
-
-Recovery: the worker runs in its own process group, which is terminated (SIGTERM, wait, SIGKILL) on timeout, interrupt
-or when it leaves background activity behind, and confirmed gone before another writer may start. A worker that dies,
-times out, exits 143, or returns a malformed or contradicted result leaves its journal entry `unknown` and holds only
-its ticket (blocker `deliver:<ticket>`). A crashed runner leaves a `pending` intent: no process id is guessed or taken
-over; the run pauses until the owner has checked. Unchanged snapshots never mean "safe to repeat" and observed
-progress never means "complete". A provider limit holds with the provider's reset time (or none, never a guess) and
-consumes no attempt; a quota exit whose read-back shows only local, attributable work resumes by itself, while any
-remote change seen during it is an unknown outcome.
-
-State: no second store. The portfolio record keeps the journal (kinds "dispatch" and "outward" intents), blockers
-(owner stop, identity, per-feature pauses), the attempt log and a small `delivery_run` section (checkpoints, quota
-hold, usage counters, Linear baselines). The ledger stays the canonical completion record and is written only with its
-own commands.
-
-Exit codes: 0 idle or merge-ready held, 3 refused (scope, lock, usage), 4 stopped, held, paused or blocked.
+Workers edit, test and commit locally; this controller verifies scope, identities,
+revision-bound proof and live service facts before making outward writes. Durable
+state stays in the existing portfolio journal and feature ledger. Process groups
+make native headless execution POSIX-only; tool restrictions are defense in depth,
+not an OS sandbox. See README.md for setup, recovery and the supported merge gates.
 """
 import argparse
 import contextlib
@@ -107,7 +55,6 @@ RECONCILE_REQUIREMENTS = ("Reconcile ALL goals with current requirements. Valida
                         "--requirements-sha256 <requirements.digest>. New semantic scope needs owner input.")
 SCOPE = "scope"  # journal entry kind: the batch scope frozen at batch start, key <product>/delivery-scope
 BASE_CAPS = {"git", "github"}  # what the supported path always needs; ticket updates add "linear"
-UNVERIFIED = {}  # capabilities nothing can observe; the Claude account and Linear now have their own observations
 MAX_TRIES = 2  # an outward write read back as NOT applied is tried once more, then the run holds
 POLL_SECONDS = 60  # ordinary status polling interval (in code, never a model request)
 LOGIN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}$")
@@ -498,7 +445,7 @@ def gh_identity(run):
         caps = {"github"}
         if run(["git", "--version"], 30, None).returncode == 0:
             caps.add("git")
-        return {"account": who[0], "orgs": orgs, "capabilities": caps, "unverified": dict(UNVERIFIED)}
+        return {"account": who[0], "orgs": orgs, "capabilities": caps, "unverified": {}}
     return observe
 
 
@@ -876,6 +823,18 @@ def ledger_data(ctx, ticket):
     if not (ledger.ticket_dir(ctx.profile, ticket) / "ledger.json").is_file():
         return None
     return ledger.load(ctx.profile, ticket)[1]
+
+
+def work_state(ctx, ticket):
+    """Acceptance state, excluding cosmetic churn. Explicit requirements reconciliation is checked separately."""
+    try:
+        data = ledger_data(ctx, ticket)
+    except (OSError, ValueError, KeyError, ledger.Refused):
+        return None
+    if data is None:
+        return None
+    fields = ("plan", "goals", "slices", "findings", "integrated", "ticket_state")
+    return canonical_digest({key: data.get(key) for key in fields})
 
 
 def completion_problems(ld):
@@ -2996,6 +2955,7 @@ def dispatch(ctx, f, cl, info, model, owner, res):
         cl = dict(cl, requirements_reconcile=True,
                   why=[RECONCILE_REQUIREMENTS] + [w for w in cl.get("why") or [] if w != RECONCILE_REQUIREMENTS])
     pre, prs = take(ctx, ticket)
+    before_work = work_state(ctx, ticket)
     contract = build_contract(ctx, f, cl, info, prs, resume=bool(owner), reqs=reqs)
     argv, prompt = worker_command(ctx, contract, model)
     action = TICKET_PREFIX + ticket
@@ -3081,7 +3041,10 @@ def dispatch(ctx, f, cl, info, model, owner, res):
                         pass
                 # Partial repair is progress, but cannot certify the changed requirements without its proof binding.
                 outcome["requirements_accepted"] = reconciled if cl.get("requirements_reconcile") else True
-                progressed = moved or reconciled or (verified and not cl.get("requirements_reconcile"))
+                after_work = work_state(ctx, ticket)
+                work_moved = any(pre[k] != post[k] for k in ("branch", "head", "dirty")) or (
+                    after_work is not None and before_work != after_work)
+                progressed = work_moved or reconciled or (verified and not cl.get("requirements_reconcile"))
                 if progressed:
                     passed = True
                 else:

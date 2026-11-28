@@ -2,6 +2,7 @@
 
 ## 0.4.0 (2026-11-28)
 
+- Reduce unnecessary specialist skill preloads and repeated CLI-test interpreter startup. Preserve models, behavior assertions and real process/concurrency coverage; checkpoint-note churn no longer counts as delivery progress.
 - Add opt-in serial delivery from a versioned source snapshot or an existing feature batch, reusing the portfolio journal and feature ledger. One Linear ticket per feature; internal goals, multiple PRs and related minor findings remain there.
 - Bind local evidence and review coverage to revisions. Require every slice merged, every fix included and passing integrated acceptance before feature completion. Historical unbound evidence remains readable as legacy.
 - Add native identity, destination and scoped data checks; complete requirements and feedback travel on stdin without token caps. Keep one writer, preserve foreign edits, checkpoint quota interruptions, and diagnose repeated failures before escalation.

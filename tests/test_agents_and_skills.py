@@ -268,7 +268,7 @@ class AgentFiles(unittest.TestCase):
         self.assertEqual(frontmatter(GATE).get("tools"), "Read, Grep, Glob")
 
     def test_product_shaper_tools_are_read_only(self):
-        self.assertEqual(frontmatter(SHAPER).get("tools"), "Read, Grep, Glob")
+        self.assertEqual(frontmatter(SHAPER).get("tools"), "Read, Grep, Glob, Skill")
 
     def test_ticket_gate_uses_planner_questions_verbatim(self):
         lines = [ln for ln in read(PLANNER).splitlines() if ln.startswith("The four questions:")]
