@@ -853,6 +853,17 @@ class TestWorkerAndGates(PubCase):
             self.assertEqual(len(calls), 1)
             self.assertNotIn("push", calls[0])
 
+    def test_remote_named_like_the_literal_url_cannot_redirect_the_push(self):
+        for field in ("url", "pushurl"):
+            calls = []
+            def run(argv, *args):
+                calls.append(argv)
+                return dr.Proc(0, f"remote.https://github.com/{SLUG}.git.{field}\nhttps://synthetic.invalid/other\0", "")
+            with self.assertRaisesRegex(dr.CollectorError, "configured remote"):
+                dr.adapters.git_push(run, "/w", SLUG, BRANCH, HEAD)
+            self.assertEqual(len(calls), 1)
+            self.assertNotIn("push", calls[0])
+
     def test_known_identity_names_the_branches_and_prs_this_controller_published(self):
         self.proved()
         self.publish_draft()

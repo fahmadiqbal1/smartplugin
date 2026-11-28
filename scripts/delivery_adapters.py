@@ -430,19 +430,24 @@ def git_push(run, worktree, slug, branch, head):
     lease override, no `--no-verify`), so a remote branch that moved is rejected by git, never overwritten. Returns
     what the process said (exit status and whether it timed out); the caller never treats that as the outcome and
     reads the remote branch back. Matching Git URL rewrite rules are refused before any transfer; even a literal
-    URL otherwise obeys insteadOf/pushInsteadOf from the effective configuration."""
+    URL otherwise obeys insteadOf/pushInsteadOf from the effective configuration. A remote named exactly like the
+    URL is also refused, since Git would use that remote's configured destination instead of the literal URL."""
     if not isinstance(slug, str) or not SLUG_RE.match(slug):
         raise CollectorError("the destination is not an owner/repository on GitHub")
     url = f"https://github.com/{slug}.git"
+    remote_key = "remote." + url + "."
     refspec = f"{need_sha(head)}:refs/heads/{need_branch(branch)}"
+    pattern = (r"^(url\..*\.(insteadof|pushinsteadof)|" + remote_key.replace(".", r"\.") + r"(url|pushurl))$")
     config = run(["git", "-C", str(worktree), "config", "--null", "--get-regexp",
-                  r"^url\..*\.(insteadof|pushinsteadof)$"], 60, None)
+                  pattern], 60, None)
     if getattr(config, "timed_out", False) or config.returncode not in (0, 1):
         raise CollectorError("the effective Git URL rewrite configuration could not be verified")
     for row in config.stdout.split("\0") if config.returncode == 0 else []:
         if not row:
             continue
         key, sep, prefix = row.partition("\n")
+        if key in (remote_key + "url", remote_key + "pushurl"):
+            raise CollectorError("a configured remote could redirect the literal destination; reconcile configuration first")
         if not sep or not prefix or url.startswith(prefix):
             raise CollectorError("a Git URL rewrite could redirect the approved push; reconcile configuration first")
     p = run(["git", "-C", str(worktree), "push", "--no-follow-tags", url, refspec], 300, None)

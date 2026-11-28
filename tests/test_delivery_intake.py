@@ -128,6 +128,7 @@ class TestIntake(IntakeCase):
         self.plan["features"][0]["existing"] = "ACME-9"
         self.shape()
         self.go(once=True)
+        self.issues[0]["identifier"] = "ACME-99"  # identifier changes cannot bypass the stable native identity
         self.assertEqual(self.go(once=True).status, "HELD")
         self.assertNotEqual(self.record()["journal"][base.P + "/M2/T2"]["state"], "done")
 
@@ -147,6 +148,42 @@ class TestIntake(IntakeCase):
         with mock.patch.object(dr, "update", concurrent):
             self.go(once=True)
         self.assertEqual(self.record()["journal"][key]["state"], "pending")
+
+    def test_concurrent_attachment_is_rechecked_inside_the_record_transaction(self):
+        self.issues = [{"id": "known", "identifier": "ACME-9", "title": "Existing feature", "description": "Owner",
+                        "archivedAt": None, "state": {"type": "started"}, "team": {"id": "team-1"},
+                        "project": {"id": "proj-1"}}]
+        self.plan["features"][0]["existing"] = "ACME-9"
+        self.shape()
+        original = dr.update
+        def concurrent(product, fn):
+            if fn.__name__ == "done":
+                def attach(p, d):
+                    row = d["journal"][base.P + "/M2/T2"]
+                    row["remote_id"] = "ACME-9"
+                    dr.portfolio.move(row, "done", "manual attachment concurrently confirmed")
+                original(product, attach)
+            return original(product, fn)
+        with mock.patch.object(dr, "update", concurrent):
+            self.assertEqual(self.go(once=True).status, "HELD")
+        self.assertNotEqual(self.record()["journal"][base.P + "/M2/T1"]["state"], "done")
+
+    def test_concurrent_owner_mapping_of_the_same_feature_is_preserved(self):
+        self.issues = [{"id": "known", "identifier": "ACME-9", "title": "Existing feature", "description": "Owner",
+                        "archivedAt": None, "state": {"type": "started"}, "team": {"id": "team-1"},
+                        "project": {"id": "proj-1"}}]
+        self.plan["features"][0]["existing"] = "ACME-9"
+        self.shape()
+        original = dr.update
+        def concurrent(product, fn):
+            if fn.__name__ == "done":
+                def attach(p, d):
+                    d["journal"][base.P + "/M2/T1"]["remote_id"] = "ACME-88"
+                original(product, attach)
+            return original(product, fn)
+        with mock.patch.object(dr, "update", concurrent):
+            self.assertEqual(self.go(once=True).status, "HELD")
+        self.assertEqual(self.record()["journal"][base.P + "/M2/T1"]["remote_id"], "ACME-88")
 
     def test_snapshot_becomes_two_feature_tickets_with_safe_canonical_dependencies_without_human_signoffs(self):
         self.shape()
@@ -170,6 +207,7 @@ class TestIntake(IntakeCase):
         self.assertEqual(self.go(once=True).status, "DISPATCHED")
         self.assertEqual(self.record()["journal"][base.P + "/M2/T1"]["state"], "done")
         self.assertEqual(self.record()["journal"][base.P + "/M2/T1"]["remote_id"], "ACME-9")
+        self.assertEqual(self.record()["journal"][base.P + "/M2/T1"]["native_id"], "known")
         self.assertEqual(self.creates, [])
         self.assertEqual(self.issues[0]["description"], "Owner content")
 

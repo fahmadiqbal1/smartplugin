@@ -2594,10 +2594,17 @@ def intake_step(ctx, pdir, info, model, res):
 def publish_feature(ctx, pdir, data, e, existing, res):
     key = e["key"]
     dest = data["destination"]
-    def finish(remote):
+    def finish(issue):
         def done(p, d):
             rec = d["journal"][key]
-            rec["remote_id"] = remote
+            if (rec.get("remote_id") not in (None, issue["identifier"])
+                    or rec.get("native_id") not in (None, issue["id"])):
+                raise Hold("the feature's issue identity changed before attachment; preserve the current mapping")
+            if any(k != key and row.get("kind") == "issue" and (row.get("remote_id") == issue["identifier"]
+                   or row.get("native_id") == issue["id"]) for k, row in d["journal"].items()):
+                raise Hold("another feature already maps to this Linear issue; no duplicate attachment")
+            rec["remote_id"] = issue["identifier"]
+            rec["native_id"] = issue["id"]
             portfolio.move(rec, "done", "native service readback confirmed")
         update(ctx.product, done)
     if e["kind"] == "issue":
@@ -2608,16 +2615,13 @@ def publish_feature(ctx, pdir, data, e, existing, res):
                  portfolio.marker_in_body(i.get("description") or "", "pipeline-id: " + key, False))]
         if len(found) == 1:
             issue = found[0]
-            if any(k != key and row.get("kind") == "issue" and (row.get("remote_id") == issue["identifier"]
-                   or row.get("native_id") == issue["id"]) for k, row in data["journal"].items()):
-                return res.done("HELD", "another feature already maps to this Linear issue; no duplicate attachment")
             if e.get("native_id") and (issue["id"] != e["native_id"] or issue.get("description") != body
                                        or issue["title"] != draft["title"]):
                 return res.done("HELD", "the created feature's identity or content changed; preserved")
             if (issue.get("archivedAt") or (issue.get("state") or {}).get("type") in ("completed", "canceled")
                     or (issue.get("team") or {}).get("id") != dest["linear_team_id"]):
                 return res.done("HELD", "an existing feature is archived, non-actionable or in another team")
-            finish(issue["identifier"])
+            finish(issue)
             return None
         if len(found) > 1 or any(i["title"].casefold() == draft["title"].casefold() for i in existing):
             return res.done("HELD", "ambiguous existing feature; no duplicate ticket created or title-only adoption")
