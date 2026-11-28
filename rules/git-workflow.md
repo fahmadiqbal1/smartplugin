@@ -11,6 +11,11 @@ Addy's `agent-skills:git-workflow-and-versioning` applies to commits, branches a
 - Operating-system and tool permission prompts stay in force; do not change global allow, ask or deny settings.
 - Keep dirty work: never stash, reset, discard or overwrite uncommitted changes (resume of verified in-progress edits on the approved branch is not discarding them; see "Finding the right branch").
 
+## Ticket references and completion
+- One Linear ticket per feature. Every PR of the feature references it with a NON-closing reference, the last PR included; a closing keyword can close the ticket at merge, before the integrated acceptance on the integration branch has passed.
+- Verify the actual GitHub-Linear integration behaviour before relying on a reference, and record it. Never strip the ticket key, rename a branch to avoid auto-linking, or change workspace settings yourself; if the integration closes on any linked merge, the owner decides.
+- A merged PR is progress, not completion (see `skills/goal-ledger/SKILL.md`, "Feature delivery"). Findings are fixed inside the feature, never moved to new tickets.
+
 ## Finding the right branch
 - A ticket's branch is found by the search order in the `start-ticket` skill. A recorded, user-authorized local branch in the right repository counts even before it is pushed, once it exists and matches the ledger; it is used, never created again, and `git pull --ff-only` runs only when it has an upstream. Otherwise only branches that exist on GitHub count. Conflicting sources, or none: ask. A teammate's branch is never taken over.
 - A branch's base is the approved base in the profile or ledger, once `origin/<base>` is verified to exist and share history with the branch. `<base>` is the SHORT GitHub integration branch name (what `gh pr create --base` takes); `<base-ref>` is the freshly fetched remote-tracking `origin/<base>` (or a recorded immutable SHA) for every Git diff, log, size and ticket-progress range, so a stale local `<base>` is never used. Never pass `origin/<base>` to `--base`. Run `scripts/detect-base.sh <branch>` only when no base is recorded or facts conflict; `VERDICT: CLEAR` may be used, `VERDICT: AMBIGUOUS` or conflicting facts mean ask the lead; never pick.

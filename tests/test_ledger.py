@@ -14,6 +14,9 @@ SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "ledger.py"
 REPO = "example-repo"
 T = "PROJ-123"
 PRW = ["--problem", "Retry fails", "--result", "Retry holds", "--why", "Nightly backups matter"]
+REV_A, REV_B, REV_C = "aaaaaaa1", "bbbbbbb2", "ccccccc3"
+CMD = "python -m pytest -q"
+EV = ["--revision", REV_A, "--command", CMD]
 
 
 class LedgerCase(unittest.TestCase):
@@ -77,9 +80,13 @@ class LedgerCase(unittest.TestCase):
         f.write_text(text, encoding="utf-8")
         return str(f)
 
-    def evidence(self, gid, idx, result="pass"):
+    def evidence(self, gid, idx, result="pass", rev=REV_A):
         f = self.make_evidence_file(f"e{idx}{result}.txt", f"{result} output")
-        self.ok("evidence", REPO, T, gid, "--proof", str(idx), "--file", f, "--result", result)
+        self.ok("evidence", REPO, T, gid, "--proof", str(idx), "--file", f, "--result", result,
+                "--revision", rev, "--command", CMD)
+
+    def verify(self, gid="G1", rev=REV_A):
+        self.ok("move", REPO, T, gid, "VERIFIED", "--revision", rev)
 
 
 class TestInit(LedgerCase):
@@ -214,7 +221,7 @@ class TestMoveTransitions(LedgerCase):
         self.add_goal("G2", depends="G1")
         self.to_verifying("G1")
         self.evidence("G1", 1)
-        self.ok("move", REPO, T, "G1", "VERIFIED")
+        self.verify("G1")
         self.ok("move", REPO, T, "G2", "READY")
         self.assertEqual(self.goal_state("G2"), "READY")
 
@@ -238,7 +245,7 @@ class TestMoveTransitions(LedgerCase):
         self.init()
         self.add_goal("G1")
         self.to_verifying()
-        self.refused("move", REPO, T, "G1", "VERIFIED", contains="evidence")
+        self.refused("move", REPO, T, "G1", "VERIFIED", "--revision", REV_A, contains="evidence")
         self.assertEqual(self.goal_state("G1"), "VERIFYING")
 
     def test_verified_with_one_proof_line_lacking_evidence_refused(self):
@@ -246,7 +253,7 @@ class TestMoveTransitions(LedgerCase):
         self.add_goal("G1")  # two proof lines
         self.to_verifying()
         self.evidence("G1", 1)
-        self.refused("move", REPO, T, "G1", "VERIFIED", contains="proof 2")
+        self.refused("move", REPO, T, "G1", "VERIFIED", "--revision", REV_A, contains="proof 2")
 
     def test_verified_with_failed_evidence_refused(self):
         self.init()
@@ -254,7 +261,7 @@ class TestMoveTransitions(LedgerCase):
         self.to_verifying()
         self.evidence("G1", 1)
         self.evidence("G1", 2, "fail")
-        self.refused("move", REPO, T, "G1", "VERIFIED", contains="fail")
+        self.refused("move", REPO, T, "G1", "VERIFIED", "--revision", REV_A, contains="fail")
         self.assertEqual(self.goal_state("G1"), "VERIFYING")
 
     def test_a_proof_line_that_failed_then_passed_after_remediation_can_be_verified(self):
@@ -266,7 +273,7 @@ class TestMoveTransitions(LedgerCase):
         self.ok("move", REPO, T, "G1", "IN_PROGRESS", "--reason", "regression check failed")
         self.ok("move", REPO, T, "G1", "VERIFYING")
         self.evidence("G1", 2)  # the latest result on each proof line decides; the failure stays as history
-        self.ok("move", REPO, T, "G1", "VERIFIED")
+        self.verify("G1")
         self.assertEqual(self.goal_state("G1"), "VERIFIED")
 
     def test_verified_with_all_proof_lines_passing(self):
@@ -275,9 +282,12 @@ class TestMoveTransitions(LedgerCase):
         self.to_verifying()
         self.evidence("G1", 1)
         self.evidence("G1", 2)
-        self.ok("move", REPO, T, "G1", "VERIFIED")
+        self.verify("G1")
         self.assertEqual(self.goal_state("G1"), "VERIFIED")
-        self.assertIn("VERIFIED", (self.tdir / "G1.md").read_text(encoding="utf-8"))
+        text = (self.tdir / "G1.md").read_text(encoding="utf-8")
+        self.assertIn("VERIFIED", text)
+        self.assertIn(f"verified at {REV_A}", text)
+        self.assertEqual(self.data()["goals"]["G1"]["verified_revision"], REV_A)
 
     def test_remediation_counted_and_third_refused(self):
         self.init()
@@ -342,18 +352,19 @@ class TestEvidence(LedgerCase):
         self.init()
         self.add_goal("G1")
         f = self.make_evidence_file()
-        self.refused("evidence", REPO, T, "G1", "--proof", "3", "--file", f, "--result", "pass")
+        self.refused("evidence", REPO, T, "G1", "--proof", "3", "--file", f, "--result", "pass", *EV,
+                     contains="out of range")
 
     def test_missing_file_refused(self):
         self.init()
         self.add_goal("G1")
         self.refused("evidence", REPO, T, "G1", "--proof", "1", "--file",
-                     str(self.tmp / "nope.txt"), "--result", "pass", contains="not found")
+                     str(self.tmp / "nope.txt"), "--result", "pass", *EV, contains="not found")
 
     def test_unknown_goal_refused(self):
         self.init()
         f = self.make_evidence_file()
-        self.refused("evidence", REPO, T, "G1", "--proof", "1", "--file", f, "--result", "pass")
+        self.refused("evidence", REPO, T, "G1", "--proof", "1", "--file", f, "--result", "pass", *EV)
 
 
 class TestRouteCommitNextStatusScorecard(LedgerCase):
@@ -419,12 +430,12 @@ class TestRouteCommitNextStatusScorecard(LedgerCase):
         self.add_goal("G1")
         self.add_goal("G2", proofs=("only",))
         self.to_verifying("G1")
-        self.refused("move", REPO, T, "G1", "VERIFIED")  # missing evidence at acceptance
+        self.refused("move", REPO, T, "G1", "VERIFIED", "--revision", REV_A)  # missing evidence at acceptance
         self.ok("move", REPO, T, "G1", "IN_PROGRESS", "--reason", "fix")
         self.ok("move", REPO, T, "G1", "VERIFYING")
         self.evidence("G1", 1)
         self.evidence("G1", 2)
-        self.ok("move", REPO, T, "G1", "VERIFIED")
+        self.verify("G1")
         self.ok("route", REPO, T, "--agent", "a", "--expected", "m1", "--reported", "m2")
         self.ok("assume", REPO, T, "--text", "t", "--approved-by", "x")
         out = self.ok("scorecard", REPO, T)
@@ -468,7 +479,7 @@ class TestPhase7(LedgerCase):
         self.init()
         self.add_goal("G1")
         f = self.make_evidence_file()
-        self.ok("evidence", REPO, T, "G1", "--proof", "1", "--file", f, "--result", "pass",
+        self.ok("evidence", REPO, T, "G1", "--proof", "1", "--file", f, "--result", "pass", *EV,
                 "--by", "implementation-engineer")
         self.assertEqual(self.data()["goals"]["G1"]["evidence"][0]["by"], "implementation-engineer")
         self.assertIn("implementation-engineer", self.ok("status", REPO, T))
@@ -477,7 +488,7 @@ class TestPhase7(LedgerCase):
         self.init()
         self.add_goal("G1")
         self.ok("evidence", REPO, T, "G1", "--proof", "1", "--file", self.make_evidence_file(),
-                "--result", "pass")
+                "--result", "pass", *EV)
         self.assertEqual(self.data()["goals"]["G1"]["evidence"][0]["by"], "unknown")
 
     def test_commit_by_recorded_and_defaults_unknown(self):
@@ -528,7 +539,7 @@ class TestPhase7(LedgerCase):
         self.add_goal("G1")
         for by in ("engineer", "engineer", "alice"):
             self.ok("evidence", REPO, T, "G1", "--proof", "1", "--file", self.make_evidence_file(),
-                    "--result", "pass", "--by", by)
+                    "--result", "pass", *EV, "--by", by)
         sc = self.ok("scorecard", REPO, T)
         self.assertRegex(sc, r"engineer\D+2")
         self.assertRegex(sc, r"alice\D+1")
@@ -558,12 +569,496 @@ class TestPhase7(LedgerCase):
         sc = self.ok("scorecard", REPO, T)
         self.assertIn("unknown", sc)
         self.ok("evidence", REPO, T, "G1", "--proof", "2", "--file", self.make_evidence_file(),
-                "--result", "pass", "--by", "someone")
+                "--result", "pass", *EV, "--by", "someone")
+        ev = json.loads((d / "ledger.json").read_text(encoding="utf-8"))["goals"]["G1"]["evidence"]
+        self.assertEqual(ev[1]["revision"], REV_A)
+        self.assertNotIn("revision", ev[0])  # the historical entry stays unbound
         self.ok("deviation", REPO, T, "G1", "--text", "changed", "--approved-by", "alice")
         self.ok("commit", REPO, T, "G1", "zzz", "--by", "alice")
         self.ok("route", REPO, T, "--agent", "a", "--expected", "x", "--reported", "y")
         self.assertIn("changed", self.ok("status", REPO, T))
         self.assertIn("G1", (d / "G1.md").read_text(encoding="utf-8"))
+
+
+BASE = "dddddddd"
+MERGE1, MERGE2, MAIN = "eeeeeee1", "eeeeeee2", "fffffff1"
+BRANCH = "feat/proj-123-retry"
+
+
+class DeliveryCase(LedgerCase):
+    """Helpers for the PR slice, review, finding and completion tests (all synthetic, no Git or network)."""
+
+    def prove(self, gid="G1", rev=REV_A, proofs=1):
+        if not self.data()["plan"]["approved_by"]:
+            self.approve_plan()
+        self.ok("move", REPO, T, gid, "IN_PROGRESS")
+        self.ok("move", REPO, T, gid, "VERIFYING")
+        for i in range(1, proofs + 1):
+            self.evidence(gid, i, rev=rev)
+        self.verify(gid, rev)
+
+    def record_integration(self, autoclose="off"):
+        self.ok("linear-integration", REPO, T, "--autoclose", autoclose, "--checked-by", "alice",
+                "--evidence", self.make_evidence_file("linear.txt", "checked by reading the workspace settings"))
+
+    def open_slice(self, sid="P1", goals="G1", pr=1, head=REV_A):
+        if not self.data().get("linear_integration"):
+            self.record_integration()
+        if sid not in self.data().get("slices", {}):
+            self.ok("add-slice", REPO, T, "--id", sid, "--title", f"Slice {sid}", "--goals", goals)
+        self.ok("slice-pr", REPO, T, sid, "--pr", str(pr), "--branch", BRANCH, "--head", head,
+                "--base", BASE, "--ticket-ref", "linking")
+
+    def review(self, frm, to, reviewer="r1", result="pass", sid="P1"):
+        self.ok("slice-review", REPO, T, sid, "--from", frm, "--to", to, "--reviewer", reviewer,
+                "--result", result, "--evidence", self.make_evidence_file(f"rv-{reviewer}.txt", result))
+
+    def merge(self, sid, sha):
+        self.ok("slice-merged", REPO, T, sid, "--merge-sha", sha,
+                "--evidence", self.make_evidence_file("merge.txt", "merge read back from the server"))
+
+    def integrated(self, includes, result="pass"):
+        args = ["integrated", REPO, T, "--revision", MAIN, "--command", CMD, "--result", result,
+                "--evidence", self.make_evidence_file("integrated.txt", result)]
+        for sha in includes:
+            args += ["--includes", sha]
+        self.ok(*args)
+
+    def one_slice_feature_until_integrated(self):
+        self.init()
+        self.add_goal("G1", proofs=("p1",))
+        self.prove("G1")
+        self.open_slice()
+        self.review(BASE, REV_A)
+        self.merge("P1", MERGE1)
+        self.integrated([MERGE1])
+
+    def slice_ready_at_head_a(self):
+        self.init()
+        self.add_goal("G1", proofs=("p1",))
+        self.prove("G1")
+        self.open_slice()
+
+
+class TestEvidenceIsBoundToItsRun(DeliveryCase):
+    def test_another_goals_proof_cannot_be_borrowed_at_another_revision(self):
+        # The reproduced gap: G2 was never tested, yet "reuse + a typed reason" verified it.
+        self.init()
+        self.add_goal("G1", proofs=("p1",))
+        self.add_goal("G2", proofs=("p1",))
+        self.approve_plan()
+        for gid in ("G1", "G2"):
+            self.ok("move", REPO, T, gid, "IN_PROGRESS")
+            self.ok("move", REPO, T, gid, "VERIFYING")
+        self.evidence("G1", 1, rev=REV_A)
+        self.refused("evidence", REPO, T, "G2", "--proof", "1", "--reuse", "evidence/G1-p1-1.txt",
+                     "--revision", REV_B, "--reason", "claim unchanged", contains="another goal")
+        self.assertEqual(self.data()["goals"]["G2"]["evidence"], [])
+        self.refused("move", REPO, T, "G2", "VERIFIED", "--revision", REV_B, contains="no evidence")
+        self.assertEqual(self.goal_state("G2"), "VERIFYING")
+
+    def test_same_goal_proof_cannot_be_carried_to_another_revision(self):
+        self.init()
+        self.add_goal("G1")
+        self.to_verifying()
+        self.evidence("G1", 1, rev=REV_A)
+        self.refused("evidence", REPO, T, "G1", "--proof", "2", "--reuse", "evidence/G1-p1-1.txt",
+                     "--revision", REV_B, "--reason", "nothing relevant changed", contains="differs")
+        self.assertEqual([e["proof"] for e in self.data()["goals"]["G1"]["evidence"]], [1])
+        self.evidence("G1", 2, rev=REV_A)
+        self.refused("move", REPO, T, "G1", "VERIFIED", "--revision", REV_B, contains="proof 1")
+
+    def test_one_run_may_cover_a_second_proof_line_of_the_same_goal_at_its_own_revision(self):
+        self.init()
+        self.add_goal("G1")  # two proof lines, one pytest run proves both
+        self.to_verifying()
+        self.evidence("G1", 1, rev=REV_A)
+        self.refused("evidence", REPO, T, "G1", "--proof", "2", "--reuse", "evidence/G1-p1-1.txt",
+                     contains="reason")
+        self.ok("evidence", REPO, T, "G1", "--proof", "2", "--reuse", "evidence/G1-p1-1.txt",
+                "--reason", "the one pytest run covers the regression line too")
+        entry = self.data()["goals"]["G1"]["evidence"][1]
+        self.assertEqual((entry["revision"], entry["command"], entry["reused_from"]),
+                         (REV_A, CMD, "evidence/G1-p1-1.txt"))
+        self.verify("G1", REV_A)
+        self.assertEqual(self.goal_state("G1"), "VERIFIED")
+
+    def test_failing_run_cannot_be_reused(self):
+        self.init()
+        self.add_goal("G1")
+        self.to_verifying()
+        self.evidence("G1", 1, "fail", rev=REV_A)
+        self.refused("evidence", REPO, T, "G1", "--proof", "2", "--reuse", "evidence/G1-p1-1.txt",
+                     "--reason", "same run", contains="fail")
+
+    def test_new_evidence_needs_revision_and_command(self):
+        self.init()
+        self.add_goal("G1")
+        f = self.make_evidence_file()
+        code, _ = self.run_cli("evidence", REPO, T, "G1", "--proof", "1", "--file", f, "--result", "pass")
+        self.assertEqual(code, 3)
+        self.refused("evidence", REPO, T, "G1", "--proof", "1", "--file", f, "--result", "pass",
+                     "--revision", REV_A, "--command", "  ", contains="--command")
+
+
+class TestTicketReference(DeliveryCase):
+    def one_slice(self):
+        self.init()
+        self.add_goal("G1", proofs=("p1",))
+        self.ok("add-slice", REPO, T, "--id", "P1", "--title", "Only slice", "--goals", "G1")
+
+    def pr(self, ref="linking", branch=BRANCH):
+        return ("slice-pr", REPO, T, "P1", "--pr", "1", "--branch", branch, "--head", REV_A,
+                "--base", BASE, "--ticket-ref", ref)
+
+    def test_closing_reference_is_refused_even_for_the_only_slice(self):
+        # The reproduced gap: the last (here the only) PR was allowed to close the ticket early.
+        self.one_slice()
+        self.record_integration("off")
+        out = self.refused(*self.pr("closing"), contains="closing")
+        self.assertIn("integrated acceptance", out)
+        s = self.data()["slices"]["P1"]
+        self.assertEqual((s["state"], s["pr"]), ("PLANNED", None))
+
+    def test_linking_pr_needs_the_verified_integration_behaviour_and_never_advises_hiding_the_key(self):
+        self.one_slice()
+        out = self.refused(*self.pr("linking"), contains="Never strip the ticket key")
+        self.assertNotIn("keep the ticket key out", out)
+        self.assertEqual(self.data()["slices"]["P1"]["pr"], None)
+        for unsafe in ("any-linked", "unknown"):
+            self.record_integration(unsafe)
+            self.refused(*self.pr("linking"), contains=unsafe)
+        self.record_integration("closing-words")
+        self.ok(*self.pr("linking"))
+        self.assertEqual(self.data()["slices"]["P1"]["ticket_ref"], "linking")
+
+    def test_no_reference_is_accepted_without_the_key_in_the_branch(self):
+        self.one_slice()
+        self.ok(*self.pr("none", branch="feat/retry-nightly"))
+        self.refused("slice-pr", REPO, T, "P1", "--pr", "1", "--branch", BRANCH, "--head", REV_B,
+                     "--base", BASE, "--ticket-ref", "none", contains="Linear may close")
+
+
+class TestReviewCoverage(DeliveryCase):
+    def test_a_new_head_makes_the_earlier_review_stale(self):
+        self.slice_ready_at_head_a()
+        self.review(BASE, REV_A)
+        self.assertEqual(self.ok("slice-check", REPO, T, "P1").strip(), "READY")
+        self.ok("slice-pr", REPO, T, "P1", "--pr", "1", "--branch", BRANCH, "--head", REV_B,
+                "--base", BASE, "--ticket-ref", "linking")
+        self.assertEqual(self.data()["slices"]["P1"]["head_history"][0]["head"], REV_A)
+        self.refused("slice-check", REPO, T, "P1", contains="no passing review")
+        self.assertIn("reviewed through head: no", self.ok("status", REPO, T))
+        self.review(REV_A, REV_B)
+        self.refused("slice-check", REPO, T, "P1", contains="not at this head")  # the goal proof is stale too
+        self.evidence("G1", 1, rev=REV_B)
+        self.assertEqual(self.ok("slice-check", REPO, T, "P1").strip(), "READY")
+
+    def test_a_review_chain_with_a_gap_does_not_cover_the_head(self):
+        self.slice_ready_at_head_a()
+        self.ok("slice-pr", REPO, T, "P1", "--pr", "1", "--branch", BRANCH, "--head", REV_B,
+                "--base", BASE, "--ticket-ref", "linking")
+        self.evidence("G1", 1, rev=REV_B)
+        self.review(REV_A, REV_B)  # starts at a commit nobody reviewed from the base
+        self.refused("slice-check", REPO, T, "P1", contains="no passing review")
+
+    def test_a_failing_review_is_not_erased_by_another_reviewers_pass(self):
+        self.slice_ready_at_head_a()
+        self.review(BASE, REV_A, "r1", "fail")
+        self.review(BASE, REV_A, "r2", "pass")
+        self.refused("slice-check", REPO, T, "P1", "--require-reviewer", "r1",
+                     contains="no passing review by r1")
+        out = self.refused("slice-check", REPO, T, "P1", contains="by r1 is fail")
+        self.assertIn("does not replace it", out)
+        self.assertIn("reviewed through head: no", self.ok("status", REPO, T))
+        self.review(BASE, REV_A, "r1", "pass")  # the same reviewer may later pass the same head
+        self.ok("slice-check", REPO, T, "P1", "--require-reviewer", "r1", "--require-reviewer", "r2")
+
+    def test_a_later_incomplete_review_withdraws_the_same_reviewers_earlier_pass(self):
+        self.slice_ready_at_head_a()
+        self.review(BASE, REV_A, "r1", "pass")
+        self.review(BASE, REV_A, "r2", "pass")
+        self.ok("slice-check", REPO, T, "P1", "--require-reviewer", "r1", "--require-reviewer", "r2")
+        self.review(BASE, REV_A, "r1", "incomplete")  # the re-run errored or was skipped
+        self.refused("slice-check", REPO, T, "P1", "--require-reviewer", "r1", contains="by r1")
+        self.refused("slice-check", REPO, T, "P1", contains="r1 is incomplete")
+        self.assertIn("reviewed through head: no", self.ok("status", REPO, T))
+
+
+class TestFeatureCompletion(DeliveryCase):
+    def test_one_merged_pr_of_two_is_partial_progress(self):
+        self.init()
+        self.add_goal("G1", proofs=("p1",))
+        self.add_goal("G2", proofs=("p1",))
+        self.prove("G1")
+        self.prove("G2")
+        self.open_slice("P1", "G1", 1)
+        self.open_slice("P2", "G2", 2)
+        self.merge("P1", MERGE1)
+        self.integrated([MERGE1])
+        self.refused("complete", REPO, T, contains="P2 is OPEN, not MERGED")
+        self.assertIn("Feature: open (1/2 PR slices merged)", self.ok("status", REPO, T))
+        self.merge("P2", MERGE2)
+        self.refused("complete", REPO, T, contains="does not include P2")  # acceptance predates the second merge
+        self.integrated([MERGE1, MERGE2], "fail")
+        self.refused("complete", REPO, T, contains="is fail")
+        self.integrated([MERGE1, MERGE2])
+        self.ok("complete", REPO, T)
+        self.assertEqual(self.data()["ticket_state"], "COMPLETE")
+
+    def test_integrated_acceptance_is_required(self):
+        self.init()
+        self.add_goal("G1", proofs=("p1",))
+        self.prove("G1")
+        self.open_slice()
+        self.merge("P1", MERGE1)
+        self.refused("complete", REPO, T, contains="no integrated acceptance")
+
+    def test_a_minor_finding_stays_in_the_feature_and_blocks_completion_until_fixed(self):
+        self.init()
+        self.add_goal("G1", proofs=("p1",))
+        self.prove("G1")
+        self.open_slice()
+        self.review(BASE, REV_A)
+        out = self.ok("finding", REPO, T, "--id", "F1", "--severity", "nit", "--slice", "P1",
+                      "--summary", "error message has a typo", "--source", "review r1")
+        self.assertIn("never moved to a new ticket", out)
+        self.refused("slice-check", REPO, T, "P1", contains="open finding F1")
+        self.merge("P1", MERGE1)
+        self.integrated([MERGE1])
+        self.refused("complete", REPO, T, contains="F1")
+        proof = self.make_evidence_file("fix.txt", "typo test passes")
+        self.refused("finding-close", REPO, T, "F1", "--as", "unrelated", "--reason", "not ours",
+                     contains="evidence")
+        self.refused("finding-close", REPO, T, "F1", "--as", "fixed", "--reason", "fixed",
+                     "--evidence", proof, contains="--revision")
+        self.refused("complete", REPO, T, contains="F1")
+        self.ok("finding-close", REPO, T, "F1", "--as", "fixed", "--reason", "typo corrected",
+                "--revision", REV_B, "--evidence", proof)
+        # Resolved text is not delivery: REV_B was never merged or named by any acceptance, so completion
+        # stays refused (the unsafe success this test used to assert).
+        self.refused("complete", REPO, T, contains="fix for finding F1")
+        self.assertNotEqual(self.data()["ticket_state"], "COMPLETE")
+        self.assertEqual(sorted(p.name for p in (self.state / REPO).iterdir()), [T])  # no other ticket
+
+    def test_an_unmerged_fix_is_refused_even_with_an_old_passing_receipt(self):
+        self.one_slice_feature_until_integrated()  # the receipt names only MERGE1
+        self.ok("finding", REPO, T, "--id", "F1", "--severity", "nit", "--slice", "P1",
+                "--summary", "typo", "--source", "review r1")
+        self.ok("finding-close", REPO, T, "F1", "--as", "fixed", "--reason", "typo corrected",
+                "--revision", REV_B, "--evidence", self.make_evidence_file("fix.txt", "typo test passes"))
+        out = self.refused("complete", REPO, T, contains="fix for finding F1 (bbbbbbb2)")
+        self.assertIn("new integrated acceptance", out)
+        self.integrated([MERGE1], "pass")  # a refreshed receipt that still omits the fix does not help
+        self.refused("complete", REPO, T, contains="fix for finding F1")
+        self.assertNotEqual(self.data()["ticket_state"], "COMPLETE")
+
+    def test_a_delivered_fix_under_the_same_feature_completes_after_a_new_acceptance_names_it(self):
+        self.init()
+        self.add_goal("G1", proofs=("p1",))
+        self.prove("G1")
+        self.open_slice()
+        self.review(BASE, REV_A)
+        self.ok("finding", REPO, T, "--id", "F1", "--severity", "nit", "--slice", "P1",
+                "--summary", "error message has a typo", "--source", "review r1")
+        # the correction is pushed to the same PR (same slice, same ticket), re-proved and re-reviewed
+        self.ok("slice-pr", REPO, T, "P1", "--pr", "1", "--branch", BRANCH, "--head", REV_B,
+                "--base", BASE, "--ticket-ref", "linking")
+        self.evidence("G1", 1, rev=REV_B)
+        self.review(REV_A, REV_B)
+        self.ok("finding-close", REPO, T, "F1", "--as", "fixed", "--reason", "typo corrected",
+                "--revision", REV_B, "--evidence", self.make_evidence_file("fix.txt", "typo test passes"))
+        self.assertEqual(self.ok("slice-check", REPO, T, "P1").strip(), "READY")
+        self.merge("P1", MERGE1)
+        self.refused("complete", REPO, T, contains="no integrated acceptance")
+        self.integrated([MERGE1, REV_B])
+        self.ok("complete", REPO, T)
+        self.assertEqual(self.data()["ticket_state"], "COMPLETE")
+        self.assertEqual(sorted(p.name for p in (self.state / REPO).iterdir()), [T])
+
+    def test_a_later_fix_makes_the_earlier_acceptance_stale(self):
+        self.one_slice_feature_until_integrated()
+        proof = self.make_evidence_file("fix.txt", "fix test passes")
+        for fid, rev in (("F1", REV_B), ("F2", REV_C)):
+            self.ok("finding", REPO, T, "--id", fid, "--severity", "optional", "--summary", f"issue {fid}",
+                    "--source", "review r1")
+            self.ok("finding-close", REPO, T, fid, "--as", "fixed", "--reason", "fixed", "--revision", rev,
+                    "--evidence", proof)
+        self.integrated([MERGE1, REV_B])
+        self.refused("complete", REPO, T, contains="fix for finding F2")
+        self.integrated([MERGE1, REV_B, REV_C.upper()])  # a sha is compared case-insensitively
+        self.ok("complete", REPO, T)
+
+    def test_a_fixed_finding_without_a_fix_revision_never_passes_until_bound_to_one(self):
+        self.one_slice_feature_until_integrated()
+        d = self.data()
+        d["findings"] = {"F1": {"severity": "nit", "summary": "old", "source": "older record", "slice": None,
+                                "status": "closed", "created": "t",
+                                "closed": {"as": "fixed", "reason": "done", "revision": None,
+                                           "evidence": None, "time": "t"}}}
+        (self.tdir / "ledger.json").write_text(json.dumps(d), encoding="utf-8")
+        self.refused("complete", REPO, T, contains="without a fix revision")
+        self.refused("finding-close", REPO, T, "F1", "--as", "rejected", "--reason", "x",
+                     "--evidence", self.make_evidence_file("x.txt", "x"), contains="already closed")
+        self.ok("finding-close", REPO, T, "F1", "--as", "fixed", "--reason", "bound to its commit",
+                "--revision", REV_B, "--evidence", self.make_evidence_file("fix.txt", "fix test passes"))
+        self.assertIn("replaces", self.data()["findings"]["F1"]["closed"])
+        self.refused("complete", REPO, T, contains="fix for finding F1")
+        self.integrated([MERGE1, REV_B])
+        self.ok("complete", REPO, T)
+        self.refused("finding-close", REPO, T, "F1", "--as", "fixed", "--reason", "again", "--revision", REV_C,
+                     "--evidence", self.make_evidence_file("y.txt", "y"), contains="COMPLETE")
+
+    def test_a_false_positive_is_rejected_only_with_evidence(self):
+        self.one_slice_feature_until_integrated()
+        self.ok("finding", REPO, T, "--id", "F1", "--severity", "required", "--summary", "claims a race",
+                "--source", "review r2")
+        self.refused("finding-close", REPO, T, "F1", "--as", "rejected", "--reason", "no race", contains="evidence")
+        self.ok("finding-close", REPO, T, "F1", "--as", "rejected", "--reason", "single writer, see test",
+                "--evidence", self.make_evidence_file("why.txt", "the lock is held by one writer"))
+        self.ok("complete", REPO, T)
+
+    def test_a_complete_feature_is_frozen_until_reopened_on_the_record(self):
+        self.one_slice_feature_until_integrated()
+        self.ok("complete", REPO, T)
+        self.refused("reopen", REPO, T, "--reason", "x", "--approved-by", " ", contains="approved-by")
+        for args in (
+            ("add-goal", "--id", "G2", "--title", "x", "--risk", "Low", "--proof", "p", "--owner", "e", *PRW),
+            ("add-slice", "--id", "P2", "--title", "x", "--goals", "G1"),
+            ("slice-pr", "P1", "--pr", "1", "--branch", BRANCH, "--head", REV_B, "--base", BASE,
+             "--ticket-ref", "linking"),
+            ("finding", "--id", "F1", "--severity", "nit", "--summary", "s", "--source", "s"),
+            ("integrated", "--revision", MAIN, "--command", CMD, "--result", "fail",
+             "--evidence", self.make_evidence_file()),
+            ("clarity", "--verdict", "CLEAR", "--reason", "r"),
+            ("evidence", "G1", "--proof", "1", "--file", self.make_evidence_file(), "--result", "fail", *EV),
+        ):
+            with self.subTest(command=args[0]):
+                self.refused(args[0], REPO, T, *args[1:], contains="COMPLETE")
+        self.assertEqual(self.data()["ticket_state"], "COMPLETE")
+        self.ok("next", REPO, T, "--action", "owner reviews the release")  # notes stay possible
+        self.ok("reopen", REPO, T, "--reason", "a late requirement changed", "--approved-by", "alice")
+        d = self.data()
+        self.assertEqual((d["ticket_state"], d["reopened"][0]["approved_by"]), ("CLEAR", "alice"))
+        self.assertEqual(d["reopened"][0]["completed"]["revision"], MAIN)
+        self.add_goal("G2", proofs=("p",))
+        self.refused("complete", REPO, T, contains="G2")
+        self.refused("reopen", REPO, T, "--reason", "again", "--approved-by", "alice", contains="COMPLETE")
+
+
+class TestOlderLedgers(DeliveryCase):
+    def write_legacy(self, goal_state="VERIFIED", plan_by="alice", plan_basis=None, assumptions=None):
+        (self.tdir / "evidence").mkdir(parents=True)
+        plan = {"version": 1, "approved_by": plan_by, "approved_date": "2026-01-01"}
+        if plan_basis:
+            plan["basis"] = plan_basis
+        if assumptions is None:  # an agent's own call, stored the old way as if a human approved it
+            assumptions = [{"text": "agent chose 3 retries", "approved_by": "orchestrator", "date": "2026-01-01"}]
+        old = {
+            "repo": REPO, "ticket": T, "outcome": "Old", "created": "2026-01-01T00:00:00+00:00",
+            "ticket_state": "CLEAR",
+            "clarity": {"verdict": "CLEAR", "reason": "r", "rounds": 0}, "plan": plan,
+            "assumptions": assumptions,
+            "goals": {"G1": {
+                "title": "Old goal", "depends": [], "risk": "Low", "proof": ["a", "b"], "files": [],
+                "owner": "e", "out_of_scope": "", "regression": [], "state": goal_state, "commits": ["abc"],
+                "evidence": [{"proof": 1, "file": "evidence/G1-p1-1.txt", "result": "pass", "time": "t"}],
+                "remediations": 0, "reason": None, "last_checkpoint": "t"}},
+            "routing": [], "next_action": "", "stops": 1, "approvals": 1, "questions_answered": 0,
+            "acceptance_rejections": [], "audit": [],
+        }
+        (self.tdir / "ledger.json").write_text(json.dumps(old), encoding="utf-8")
+
+    def test_unbound_historical_proof_loads_and_is_labelled_legacy(self):
+        self.write_legacy()
+        out = self.ok("status", REPO, T)
+        self.assertIn("legacy, unbound", out)
+        self.assertIn("0/2", out)  # an unbound pass is not counted as proven
+        self.ok("next", REPO, T, "--action", "re-prove G1")
+        self.assertIn("older record: approver recorded, not verified",
+                      (self.tdir / "ledger.md").read_text(encoding="utf-8"))
+        self.assertNotIn("revision", self.data()["goals"]["G1"]["evidence"][0])
+
+    def test_unbound_historical_proof_cannot_satisfy_a_slice_or_completion(self):
+        self.write_legacy()
+        self.open_slice()
+        self.refused("slice-check", REPO, T, "P1", contains="stale evidence")
+        self.merge("P1", MERGE1)
+        self.integrated([MERGE1])
+        self.refused("complete", REPO, T, contains="legacy")
+        self.assertEqual(self.data()["ticket_state"], "CLEAR")
+
+    def test_unbound_historical_proof_cannot_be_reused(self):
+        self.write_legacy(goal_state="VERIFYING")
+        self.refused("evidence", REPO, T, "G1", "--proof", "2", "--reuse", "evidence/G1-p1-1.txt",
+                     "--reason", "same run", contains="legacy")
+
+    def test_a_legacy_goal_can_be_reproved_and_then_complete(self):
+        self.write_legacy()
+        self.ok("move", REPO, T, "G1", "BLOCKED", "--reason", "re-prove: old proof is unbound")
+        self.ok("move", REPO, T, "G1", "READY")
+        self.ok("move", REPO, T, "G1", "IN_PROGRESS")
+        self.ok("move", REPO, T, "G1", "VERIFYING")
+        self.evidence("G1", 1)
+        self.evidence("G1", 2)
+        self.verify("G1")
+        self.open_slice()
+        self.review(BASE, REV_A)
+        self.ok("slice-check", REPO, T, "P1")
+        self.merge("P1", MERGE1)
+        self.integrated([MERGE1])
+        self.ok("complete", REPO, T)
+
+    def test_counters_recorded_before_provenance_are_legacy_not_human_interventions(self):
+        self.write_legacy()
+        out = self.ok("scorecard", REPO, T)
+        self.assertRegex(out, r"Human interventions: 0 ")
+        self.assertRegex(out, r"Legacy interventions[^\n]*: 2 ")
+        self.ok("assume", REPO, T, "--text", "use 3 retries", "--approved-by", "alice")
+        out = self.ok("scorecard", REPO, T)
+        self.assertRegex(out, r"Human interventions: 1 ")
+        self.assertRegex(out, r"Legacy interventions[^\n]*: 2 ")
+
+    def test_an_older_policy_record_loads_but_grants_no_authority(self):
+        self.write_legacy(goal_state="READY", plan_by=None, assumptions=[
+            {"text": "standing delivery policy: everything", "kind": "policy", "approved_by": "a model",
+             "date": "2026-01-01"}])
+        self.refused("move", REPO, T, "G1", "IN_PROGRESS", contains="plan not approved")
+        self.ok("next", REPO, T, "--action", "ask the owner")
+        self.assertIn("grants no authority", (self.tdir / "ledger.md").read_text(encoding="utf-8"))
+
+    def test_an_older_policy_basis_plan_loads_and_is_shown_as_a_label(self):
+        self.write_legacy(goal_state="READY", plan_basis="policy")
+        self.ok("next", REPO, T, "--action", "x")
+        self.assertIn("not verified authority", (self.tdir / "ledger.md").read_text(encoding="utf-8"))
+
+
+class TestAuthorityAndInterventions(LedgerCase):
+    def test_no_new_policy_record_or_policy_basis_can_be_written(self):
+        self.init()
+        for args in (("assume", "--text", "standing delivery policy: all", "--kind", "policy",
+                      "--approved-by", "model"),
+                     ("plan-approved", "--version", "1", "--approved-by", "model", "--basis", "policy")):
+            code, _ = self.run_cli(args[0], REPO, T, *args[1:])
+            self.assertNotEqual(code, 0, args)
+        self.assertEqual(self.data()["assumptions"], [])
+        self.assertIsNone(self.data()["plan"]["approved_by"])
+
+    def test_agent_assumptions_are_not_human_interventions(self):
+        self.init()
+        self.ok("assume", REPO, T, "--text", "retry three times", "--kind", "agent", "--by", "orchestrator")
+        d = self.data()
+        self.assertEqual((d["approvals"], d["assumptions"][0]["kind"]), (0, "agent"))
+        out = self.ok("scorecard", REPO, T)
+        self.assertRegex(out, r"Human interventions: 0 ")
+        self.assertIn("Agent assumptions (not counted as approvals): 1", out)
+        md = (self.tdir / "ledger.md").read_text(encoding="utf-8")
+        self.assertLess(md.index("Agent assumptions (not human approvals)"), md.index("retry three times"))
+        self.refused("assume", REPO, T, "--text", "x", "--kind", "agent", "--by", "o",
+                     "--approved-by", "alice", contains="not a human approval")
+        self.refused("assume", REPO, T, "--text", "x", "--kind", "agent", contains="--by")
+        self.ok("assume", REPO, T, "--text", "use TLS", "--approved-by", "alice")
+        self.assertRegex(self.ok("scorecard", REPO, T), r"Human interventions: 1 ")
 
 
 if __name__ == "__main__":

@@ -32,7 +32,9 @@ BASE_COMMIT = "157cda3"
 UNTOUCHED = [
     "skills/sync-branch", "skills/compare-branches",
     "hooks", "settings",
-    "scripts/ledger.py", "scripts/model-audit.sh", "scripts/find-python.sh",
+    # scripts/ledger.py is intentionally not listed: the approved feature-scoped delivery change
+    # extends the ledger on purpose, and tests/test_ledger.py covers the new behaviour.
+    "scripts/model-audit.sh", "scripts/find-python.sh",
     "scripts/detect-base.sh", "scripts/branch-overlap.sh", "scripts/pr-threads.sh",
     "install.sh",
 ]

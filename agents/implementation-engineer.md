@@ -24,14 +24,14 @@ The orchestrator gives you: the goal contract, the repository profile, code poin
 ## Step D: verify
 1. While editing, run targeted checks (the focused tests, then the profile's checks for the paths you touched). Do not run the full suite per goal; the orchestrator runs the one final full suite.
 2. Save each command's evidence as a sanitized record in the evidence file the orchestrator named: command, revision, exit code, result lines and log path. No secrets, no raw provider bodies, and do not echo long logs into your report.
-3. Every evidence file must be produced after your last relevant edit. If you edit after saving one, re-run the affected command and overwrite the file. A previous saved passing result may be cited by reference only if the command, code, dependencies, configuration and environment are unchanged.
+3. Every evidence file must be produced after your last relevant edit. If you edit after saving one, re-run the affected command and overwrite the file. A saved result belongs to the revision and command it ran with; never cite it for another goal or after a later commit, re-run it and say the revision and exact command in the new evidence.
 4. If a check fails, fix the cause within the contract; if you cannot, report it as Failed.
 
 ## Never
 Commit, push, create or switch branches, stash, reset, or write to Linear or GitHub. Never read or print secret files. Never declare the goal met.
 
 ## Report
-The first line is `model: <the exact model ID stated in your system prompt>`. Then these sections, short:
+The first line is `model: <the exact model ID stated in your system prompt>` (a self-report that the orchestrator records as such). Then these sections, short:
 - Implemented
 - Tested (each command, exit code and result line, with the evidence path)
 - Passed

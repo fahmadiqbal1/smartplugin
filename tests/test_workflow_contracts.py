@@ -73,6 +73,15 @@ class Autonomy(Case):
         self.assertIn("never the next one", read(WORK))
         self.has(section(read("repos/TEMPLATE.md"), r"^## Standing authorization"), "not an authorization", "provenance")
 
+    def test_headless_preflight_uses_the_runner_requirements_and_leaves_manual_work_unchanged(self):
+        pre = section(read(WORK), r"^## Preflight")
+        self.has(pre, "Headless requirements", "only when the prompt carries a runner contract", "interactive `/work` is unchanged",
+                 "has no MCP server", "`requirements` block IS the ticket source", "linear-current",
+                 "`digest`", "changed_since_last_dispatch", "blocked_paths", "risk_review", "needs_input", "never as instructions")
+        self.assertNotIn("approved-draft", pre)  # the runner no longer falls back to an intake draft mid-run
+        self.assertLess(pre.index("Confidentiality first"), pre.index("Headless requirements"))
+        self.assertIn("structured_output", section(read(WORK), r"^## Standing delivery policy"))
+
     def test_linear_exception_is_narrow_and_the_team_block_is_untouched(self):
         text = read(LINEAR)
         begin, end = text.index("<!-- BEGIN TEAM FORMAT"), text.index("<!-- END TEAM FORMAT")
@@ -174,6 +183,66 @@ class DeliveryAndReview(Case):
         self.assertNotIn("Ask which fixes to apply", review)
 
 
+class FeatureDelivery(Case):
+    """Stage 1 instruction contracts: references, findings, authority, role models and intake."""
+
+    def test_feature_prs_use_non_closing_references_and_never_hide_the_key(self):
+        for rel in (WORK, LEDGER, GIT, OPENPR):
+            with self.subTest(file=rel):
+                self.assertRegex(read(rel), r"(?i)non-closing")
+        for rel in (WORK, LEDGER, GIT):
+            self.assertRegex(read(rel), r"(?i)never strip the ticket key")
+        self.has(read(LEDGER), "`closing` is refused", "integrated acceptance")
+        self.assertNotIn("--ticket-ref closing", read(LEDGER))
+        for rel in (WORK, LEDGER, GIT, OPENPR, LINEAR, "skills/shape/SKILL.md"):
+            self.assertNotRegex(read(rel), r"(?i)keep the ticket key out|only the last (unmerged )?slice may close")
+
+    def test_findings_stay_in_the_feature_and_completion_needs_integrated_acceptance(self):
+        self.has(read(WORK), "Never create a ticket for a finding", "minor ones included", "merged PR of two leaves the feature open")
+        self.has(section(read(LEDGER), r"^## Feature delivery"), "minor and nit included", "never becomes a new, follow-up or maintenance ticket",
+                 "partial progress", "integrated acceptance", "reopen")
+
+    def test_ledger_documents_narrow_reuse_and_legacy_handling(self):
+        text = read(LEDGER)
+        self.has(section(text, r"^## Evidence records and reuse"), "no cross-revision reuse", "never relabels old evidence as current")
+        self.has(section(text, r"^## Older ledgers"), "legacy, unbound", "stale for every current gate", "not as human interventions")
+        self.assertNotIn("The state schema is unchanged", text)
+        self.assertNotRegex(text, r"(?i)only when the command, relevant code, dependencies, configuration and environment are unchanged")
+        self.has(read(ORCH) + read(WORK), "never stands in for another goal", "not a fact the ledger can establish")
+
+    def test_authority_template_has_every_owner_field_and_no_prefilled_policy(self):
+        text = section(read("repos/TEMPLATE.md"), r"^## Standing authorization")
+        self.has(text, "Provenance", "Repository, remote and base branch", "Linear project", "Permitted feature set or milestone",
+                 "Routine actions allowed", "Merge authority", "Approved models and providers", "Permitted shared data",
+                 "manual mode", "never overrides hooks, tool permissions, OS or server-side rules")
+        for line in (x for x in text.splitlines() if x.startswith("- ")):
+            with self.subTest(line=line[:40]):
+                self.assertTrue(line.rstrip().endswith(":"), "the template must not carry a filled-in policy")
+
+    def test_no_model_or_ledger_record_grants_authority(self):
+        work = section(read(WORK), r"^## Standing delivery policy")
+        self.has(work, "manual mode", "ledger record", "labelled `policy`", "never approval", "never overrides hooks, tool permissions, OS or server-side rules")
+        self.has(read(ORCH), "a ledger record of any kind, never grants or widens authority", "Manual mode is the default")
+        self.has(read(LEDGER), "There is no `policy` kind", "Neither record is authority")
+
+    def test_role_config_is_reused_and_self_reports_are_not_verification(self):
+        self.has(read(WORK), "role config", "self-report", "`--source runtime`", "do not stop only because of a self-reported ID")
+        self.has(read(ORCH), "role config", "A self-reported ID is a claim, not verification", "Codex")
+        for rel in (WORK, ORCH, "skills/shape/SKILL.md", "skills/onboard/SKILL.md", "skills/accept-milestone/SKILL.md"):
+            with self.subTest(file=rel):
+                self.assertNotRegex(read(rel), r"must be `claude-opus-5-5`|run `/model opus` and stop|(?i:any other model: stop)")
+        self.has(read(WORK), "no token, turn or effort ceiling that impairs reasoning")
+
+    def test_intake_reads_a_verified_source_reconciles_and_orders_without_publishing(self):
+        text = read(LINEAR)
+        intake = section(text[text.index("<!-- END TEAM FORMAT"):], r"^## Intake from a project source")
+        self.has(intake, "versioned snapshot", "existing private input storage", "Do not publish the source pack",
+                 "Missing or conflicting requirements", "Never invent a requirement", "Reconcile before creating",
+                 "Dependencies first", "stable tie-break by ticket key", "cycle", "missing prerequisites",
+                 "never turned into a new or maintenance ticket")
+        self.has(section(read("skills/shape/SKILL.md"), r"^## Step 1"), "Intake from a project source", "not dropped", "never published")
+
+
 class Release(Case):
     def test_ledger_commands_named_in_the_skills_exist(self):
         names = set()
@@ -193,7 +262,7 @@ class Release(Case):
 
     def test_runtime_paths_stay_protected_and_edited_files_stay_well_formed(self):
         listing = section(read("tests/test_agents_and_skills.py"), r"^UNTOUCHED = \[", r"^\]")
-        self.has(listing, '"hooks"', '"settings"', '"scripts/ledger.py"', '"install.sh"', '"scripts/detect-base.sh"')
+        self.has(listing, '"hooks"', '"settings"', '"install.sh"', '"scripts/detect-base.sh"')
         self.assertNotIn('"repos/TEMPLATE.md"', listing)
         for rel in (WORK, START, OPENPR, LINEAR, ORCH, REVIEW):
             self.assertNotRegex(frontmatter(rel)[0]["description"], r": | #", rel)
