@@ -1,0 +1,222 @@
+"""Native controller integration against synthetic GitHub and Linear transports; no external calls."""
+import json
+import unittest
+from unittest import mock
+import test_delivery_publication as pub
+
+dr = pub.dr
+MERGE = "a" * 40
+
+
+class MergeService(pub.Service):
+    strict = True
+    enforce_admins = True
+    integrated = "success"
+    merge_mode = "ok"
+    review_state = "APPROVED"
+
+    def gh(self, argv, stdin):
+        if argv[2] == "graphql" and "reviewThreads" in argv[4]:
+            return dr.Proc(0, json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": {
+                "nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}}}}}}), "")
+        if argv[2] == "graphql":
+            return super().gh(argv, stdin)
+        method, path = argv[3], argv[4]
+        route = path.split(pub.SLUG, 1)[1].partition("?")[0]
+        ok = lambda d: dr.Proc(0, json.dumps(d), "")
+        if method == "GET" and route == "/branches/dev":
+            return ok({"commit": {"sha": MERGE}})
+        if method == "GET" and route == "/rules/branches/dev":
+            return ok([])
+        if method == "GET" and route == "/branches/dev/protection":
+            return ok({"required_status_checks": {"strict": self.strict, "contexts": ["ci"]},
+                       "enforce_admins": {"enabled": self.enforce_admins}})
+        if method == "GET" and route.endswith("/files"):
+            return ok([{"filename": "src/a.py"}])
+        if method == "GET" and route.endswith("/reviews"):
+            return ok([{"id": 7, "user": {"login": "review-bot", "type": "Bot"}, "state": self.review_state,
+                        "commit_id": pub.HEAD, "body": "", "submitted_at": "2026-11-28T00:00:00Z"}])
+        if method == "GET" and route.startswith("/compare/"):
+            return ok({"status": "ahead", "merge_base_commit": {"sha": pub.BASE_SHA}})
+        if method == "PUT" and route.endswith("/merge"):
+            body = json.loads(stdin)
+            assert body == {"sha": pub.HEAD, "merge_method": "merge"}
+            self.wrote("merge", pub.HEAD)
+            if self.merge_mode == "ok":
+                self.prs[21]["state"] = "merged"
+            return ok({"merged": self.merge_mode == "ok", "sha": MERGE})
+        return super().gh(argv, stdin)
+
+    def pr_json(self, p):
+        d = super().pr_json(p)
+        d.update(merged=p["state"] == "merged", state="closed" if p["state"] == "merged" else p["state"],
+                 merge_commit_sha=MERGE if p["state"] == "merged" else None)
+        return d
+
+
+class IntegrationCase(pub.PubCase):
+    def setUp(self):
+        super().setUp()
+        self.svc = MergeService(self)
+        self.ticket_state = "started"
+        self.done_type = "completed"
+        self.automations = []
+        self.state_writes = 0
+
+    def scope(self):
+        self.write_profile(features="ACME-1", actions="feature branch, ordinary pushes to it, its PR, merge, ticket updates",
+                           shared="code, test evidence, feature requirements, ticket status",
+                           linear_ids="viewer=owner@acme.test; done_state=done")
+        p = self.root / "repos" / (pub.PROFILE + ".md")
+        s = p.read_text().replace("Merge authority: the human code owner", "Merge authority: runner")
+        s = s.replace("## Never touch", "- Required hosted checks: ci@github-actions\n"
+                      "- Required reviewers: review-bot\n- Mandated human approval: none\n"
+                      "- Post-merge checks: ci@github-actions\n\n## Never touch")
+        p.write_text(s)
+
+    def fake_linear(self, url, headers, body, timeout):
+        d = json.loads(body)
+        q = d["query"]
+        if "gitAutomationStates(" in q or "states(" in q:
+            field = "gitAutomationStates" if "gitAutomationStates(" in q else "states"
+            rows = self.automations if field == "gitAutomationStates" else [{"id": "done", "type": self.done_type}]
+            return 200, json.dumps({"data": {"team": {field: {"nodes": rows,
+                                    "pageInfo": {"hasNextPage": False, "endCursor": None}}}}})
+        if "issueUpdate" in q:
+            self.state_writes += 1
+            self.ticket_state = "completed"
+            return 200, json.dumps({"data": {"issueUpdate": {"success": True}}})
+        if "state{id name type}" in q:
+            return 200, json.dumps({"data": {"issue": {"id": "issue-1", "identifier": "ACME-1", "updatedAt": "v1",
+                "state": {"id": "done" if self.ticket_state == "completed" else "started", "type": self.ticket_state},
+                "team": {"id": "team-1"}, "project": {"id": "proj-1"}}}})
+        return super().fake_linear(url, headers, body, timeout)
+
+    def ready(self):
+        self.proved()
+        self.publish_draft()
+        self.review()
+        self.svc.set_checks(pub.HEAD)
+        self.go(once=True)
+        self.svc.set_checks(MERGE)
+        self.scope()
+        # Scope was intentionally changed by this fixture's owner, so re-freeze it explicitly.
+        self.quiet(dr.main, "resume", "--product", pub.P, "--by", "owner", "--note", "enable integration", "--scope")
+
+
+class TestIntegration(IntegrationCase):
+    def test_skipped_draft_bot_check_does_not_deadlock_ready_but_never_allows_merge(self):
+        self.ready()
+        self.svc.prs[21]["draft"] = True
+        p = self.root / "repos" / (pub.PROFILE + ".md")
+        p.write_text(p.read_text().replace("Required hosted checks: ci@github-actions",
+                                         "Required hosted checks: ci@github-actions, CodeRabbit@coderabbitai"))
+        self.svc.checks[pub.HEAD].append({"name": "CodeRabbit", "app": {"slug": "coderabbitai"}, "status": "completed",
+                                        "conclusion": "skipped", "head_sha": pub.HEAD})
+        self.assertEqual(self.go(once=True).status, "DISPATCHED")
+        self.assertFalse(self.svc.prs[21]["draft"])
+        self.assertEqual(self.go(once=True).status, "HELD")
+        self.assertEqual(self.svc.ops("merge"), [])
+
+    def test_standing_plan_continuation_is_not_a_new_human_approval(self):
+        self.proved()
+        before = self.ledger()["approvals"]
+        self.lg("plan-approved", pub.PROFILE, "ACME-1", "--version", "2", "--approved-by", "owner standing scope",
+                "--standing-note", "Owner granted routine plan continuation before this run")
+        self.assertEqual(self.ledger()["approvals"], before)
+        self.assertEqual(self.ledger()["plan"]["kind"], "standing")
+
+    def test_first_of_two_required_prs_stays_in_feature_before_any_next_feature(self):
+        self.ready()
+        self.lg("add-goal", pub.PROFILE, "ACME-1", "--id", "G2", "--title", "Second part", "--risk", "Low",
+                "--owner", "implementation-engineer", "--problem", "p", "--result", "r", "--why", "w",
+                "--proof", "second proof", "--files", "src/b.py")
+        self.lg("add-slice", pub.PROFILE, "ACME-1", "--id", "P2", "--title", "Second slice", "--goals", "G2")
+        self.go(once=True)  # merge the first ready PR, even though the next slice has work
+        self.go(once=True)  # read back and record its merge
+        self.assertNotEqual(self.ledger()["ticket_state"], "COMPLETE")
+        self.assertEqual(self.state_writes, 0)
+        self.responses = [self.ok()]
+        self.go(once=True)
+        contract = self.contract(self.runs[-1][0])
+        self.assertEqual((contract["ticket"], contract["slice"]), ("ACME-1", "P2"))
+        self.assertEqual(self.state_writes, 0)
+
+    def test_body_only_minor_feedback_is_preserved_and_triaged_in_same_feature(self):
+        self.ready()
+        body = "Minor finding: validate the empty input. " + "x" * 5000
+        native = [{"id": 50, "login": "review-bot", "type": "Bot", "state": "APPROVED", "commit": pub.HEAD,
+                   "body": body, "time": "2026-11-28T00:00:00Z"}]
+        self.responses = [self.ok()]
+        with mock.patch.object(dr.adapters.GitHub, "reviews", return_value=native):
+            self.go(once=True)
+        self.assertEqual(self.contract(self.runs[-1][0])["review_feedback"][0]["body"], body)
+        self.assertEqual(self.ledger()["findings"]["F1"]["status"], "open")
+        self.assertEqual((self.svc.ops("merge"), self.state_writes), ([], 0))
+
+    def test_weekly_reset_retains_calendar_date_instead_of_guessing_tomorrow(self):
+        from datetime import datetime, timezone, timedelta
+        now = datetime(2026, 11, 28, tzinfo=timezone.utc).timestamp()
+        proc = dr.Proc(1, "", "You've hit your weekly limit · resets Dec 1 at 8am (Asia/Karachi)")
+        with mock.patch.object(dr, "ZoneInfo", return_value=timezone(timedelta(hours=5))):
+            hit, reset = dr.detect_limit(proc, None, now)
+        self.assertTrue(hit)
+        self.assertEqual(datetime.fromtimestamp(reset, timezone.utc).isoformat(), "2026-12-01T03:00:00+00:00")
+
+    def test_merge_observation_integrated_checks_and_linear_completion(self):
+        self.ready()
+        self.assertEqual(self.go(once=True).status, "DISPATCHED")
+        self.assertEqual(len(self.svc.ops("merge")), 1)
+        self.assertEqual(self.ledger()["slices"]["P1"]["state"], "OPEN")
+        self.go(once=True)  # observed merge is recorded separately, safely after a crash
+        self.assertEqual(self.ledger()["slices"]["P1"]["state"], "MERGED")
+        self.go(once=True)
+        self.assertEqual(self.ledger()["ticket_state"], "COMPLETE")
+        self.assertEqual(self.state_writes, 1)
+        self.go(once=True)
+        self.assertEqual(self.state_writes, 1)
+
+    def test_admin_exempt_strict_protection_cannot_merge(self):
+        self.ready()
+        self.svc.enforce_admins = False
+        self.assertEqual(self.go(once=True).status, "HELD")
+        self.assertEqual(self.svc.ops("merge"), [])
+
+    def test_commented_text_is_not_native_approval(self):
+        self.ready()
+        self.svc.review_state = "COMMENTED"
+        self.assertEqual(self.go(once=True).status, "HELD")
+        self.assertEqual(self.svc.ops("merge"), [])
+
+    def test_unknown_merge_is_read_back_and_never_repeated(self):
+        self.ready()
+        self.svc.merge_mode = "pending"
+        self.assertEqual(self.go(once=True).status, "HELD")
+        self.assertEqual(self.go(once=True).status, "PAUSED")
+        self.assertEqual(len(self.svc.ops("merge")), 1)
+        self.svc.prs[21]["state"] = "merged"
+        self.go(once=True)
+        self.assertEqual(len(self.svc.ops("merge")), 1)
+
+    def test_failed_integrated_check_or_wrong_done_type_never_closes_ticket(self):
+        for failure in ("check", "state"):
+            with self.subTest(failure=failure):
+                self.setUp()
+                self.ready()
+                self.go(once=True)
+                self.go(once=True)
+                if failure == "check":
+                    self.svc.set_checks(MERGE, "failure")
+                else:
+                    self.done_type = "started"
+                self.assertEqual(self.go(once=True).status, "HELD")
+                self.assertEqual(self.state_writes, 0)
+
+    def test_latest_rerun_is_selected_by_native_id_not_list_order(self):
+        runs = [{"id": 20, "name": "ci", "app": "github-actions", "status": "completed", "conclusion": "failure"},
+                {"id": 10, "name": "ci", "app": "github-actions", "status": "completed", "conclusion": "success"}]
+        self.assertTrue(dr.gates.check_problems([("ci", "github-actions")], runs, pub.HEAD)[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

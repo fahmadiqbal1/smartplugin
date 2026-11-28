@@ -9,6 +9,10 @@ Product and input: $ARGUMENTS
 
 The lead approves in plain language; you coordinate. `product-shaper` drafts the questions, the brief and the tickets. `ticket-gate` judges clarity. `portfolio.py` enforces approvals, coverage and the publishing journal. The plugin root is two levels above this skill's base directory ("Base directory for this skill" is shown when it loads). Run the script as `python3 "<plugin root>/scripts/portfolio.py" ...` (or `python` or `py -3` where `python3` is not installed). Below, `portfolio.py <command>` means that call. Linear and GitHub are reached only by you, never by the agents.
 
+## Authorized unattended intake
+
+For an owner-approved source snapshot and feature milestone, use `delivery_run.py run ... --source <private snapshot>` with the profile's explicit `Feature intake` scope (README). That controller reuses the brief, batch, clarity and publication journal, records standing provenance honestly, reconciles existing feature tickets, and publishes one ticket per feature with dependency links. It does not ask for each routine brief/batch approval within that scope. Real missing decisions, inaccessible project contents, changed scope and conflicting existing content hold. The manual steps below remain the default. Technical enablers, investigations and review findings belong inside a feature, not new maintenance tickets.
+
 ## Preflight (stop at the first failure)
 1. Role models come from the agent files (the role config); `/shape` runs on the orchestrator's declared model. If your own system prompt names another model, tell the lead once; your own ID and each agent's first report line are self-reports, not verification (`work`, Preflight 1), so they are noted, not a stop.
 2. `portfolio.py status <product>`. No record: ask the lead for the product's display name and the client label, then `portfolio.py init <product> --name <name> --client <client>`. The first two lines of `status` give the product folder (`folder: ...`) and its marker (`canary: ...`); below, `<folder>` means that folder.
@@ -64,9 +68,7 @@ Pick the milestone id: `M1` for the first, the next number after the highest `mi
   ],
   "drafts": [
     {"id": "T1", "title": "...", "type": "outcome",       "file": "T1.md", "depends": []},
-    {"id": "T3", "title": "...", "type": "enabler",       "file": "T3.md", "depends": [], "unblocks": ["T1"]},
-    {"id": "T0", "title": "...", "type": "investigation", "file": "T0.md", "depends": [], "unblocks": ["T2"]},
-    {"id": "T2", "title": "...", "type": "outcome",       "file": "T2.md", "depends": ["T0"], "provisional_on": "T0"}
+    {"id": "T2", "title": "...", "type": "outcome",       "file": "T2.md", "depends": ["T1"]}
   ]
 }
 ```
@@ -100,7 +102,7 @@ The Linear connector is required from here. If it is not connected, say so and s
 When the lead or the client sends a new message, compare it with the approved brief. Show the change as a diff with its effect on behaviour, acceptance checks, dependencies, milestone contents and destination, whatever the message calls it (a clarification, a small tweak, a bug). A yes produces a new brief version (`portfolio.py brief`, then `approve-brief`) and re-approval of every affected draft. Updates to tickets already in Linear follow "Updating a published ticket" in `product-link.md`.
 
 ## Investigations
-When an investigation ticket is finished, record its findings: `portfolio.py findings <product> --milestone <M> --draft <T> --file <findings file>`. Then, for each draft provisional on it, revise or confirm the draft (remove `provisional_on`, set `confirmed_after` to the investigation's id), run the clarity check again, approve the batch again, and publish.
+Legacy investigation tickets remain readable. New investigations are goals inside their feature, never new tickets. For an already-existing investigation ticket, record its findings: `portfolio.py findings <product> --milestone <M> --draft <T> --file <findings file>`. Then, for each draft provisional on it, revise or confirm the draft (remove `provisional_on`, set `confirmed_after` to the investigation's id), run the clarity check again, approve the batch again, and publish.
 
 ## Hard rules
 - No Linear or GitHub write unless `portfolio.py` recorded the approval that covers it. Run `portfolio.py check-destination` before every mutation.

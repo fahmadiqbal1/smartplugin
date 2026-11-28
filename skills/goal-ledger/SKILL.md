@@ -98,3 +98,5 @@ There is no separate per-goal prose record: the contract, the ledger state and t
 ## handoff.md
 
 Written when context will compact, a session ends, or a model changes hands. Concise: aim for 60 lines or fewer, and point to the source (ledger, contracts, evidence paths, commit IDs) instead of copying it. Contents: ticket and intended outcome; approved plan and scope (by reference); goals with states; commit IDs; check results by evidence reference; decisions and open questions; restrictions, risks, next permitted action. No logs, no secrets, no unrelated conversation. On resume, reconcile it with `git status`, `git log`, the ledger and the evidence files, and report any difference before acting. `documentation-steward` may draft it on request; it is optional.
+
+Standing scope: `plan-approved --standing-note "<existing owner scope and provenance>"` records routine plan continuation without counting a new human approval. This label grants no authority.

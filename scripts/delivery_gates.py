@@ -8,10 +8,6 @@ head) and is polled in code. Nothing here creates authority: the scope record, t
 service facts are inputs, and an empty required list never means "satisfied" for a gate that must have one."""
 import re
 
-SKIPPED_RE = re.compile(r"review skipped|skipp(?:ed|ing) (?:this |the )?review|auto reviews? (?:is|are) disabled|"
-                        r"review (?:is )?paused|draft detected|unable to (?:complete|review)|failed to (?:complete|review)|"
-                        r"encountered an error|rate limit|review in progress", re.I)
-INCREMENTAL_RE = re.compile(r"incremental|since (?:the )?last review|changes since", re.I)
 # Protection and infrastructure definitions: always outside routine delivery (CODEOWNERS, every `.github/` file except a
 # plain workflow definition, Terraform code, variables and state).
 PROTECTED_RE = re.compile(r"(?:^|/)(?:\.github/(?!workflows/[^/]+\.ya?ml$)|CODEOWNERS$)|\.tfvars?$|\.tf$|\.tfstate(?:\.backup)?$",
@@ -37,13 +33,16 @@ def check_problems(required, runs, head):
     for name, app in required:
         rows = [r for r in runs if r.get("name") == name]
         if not rows:
-            why.append(f"required check '{name}' is missing")
+            wait.append(f"required check '{name}' is missing; waiting for the service to publish it")
             continue
         right = [r for r in rows if r.get("app") == app]
         if not right:
             why.append(f"check '{name}' was reported by another source than the expected app '{app}'")
             continue
-        last = right[-1]
+        if len(right) > 1 and any(type(r.get("id")) is not int for r in right):
+            why.append(f"check '{name}' has ambiguous reruns without service identifiers")
+            continue
+        last = max(right, key=lambda r: r.get("id") or 0)
         if last.get("head_sha") and not same(last["head_sha"], head):
             why.append(f"check '{name}' ran on another commit than the head")
         elif last.get("status") != "completed":
@@ -54,12 +53,12 @@ def check_problems(required, runs, head):
 
 
 def qualifies(r):
-    """A completed review that can be proof: approved, or a comment review with real content; never a skipped,
+    """A completed review that can be proof: native approval or explicitly observed provider completion; never a skipped,
     errored, empty or dismissed one."""
-    body = r.get("body") or ""
-    if SKIPPED_RE.search(body):
-        return False
-    return r.get("state") == "APPROVED" or (r.get("state") == "COMMENTED" and bool(body.strip()))
+    # Review prose may discuss rate limiting or errors in the FEATURE. It is not a provider status field.
+    if str(r.get("login", "")).lower() == "coderabbitai[bot]":
+        return r.get("state") in ("APPROVED", "COMMENTED") and r.get("completed_review") is True
+    return r.get("state") == "APPROVED" or (r.get("state") == "COMMENTED" and r.get("completed_review") is True)
 
 
 def review_problems(reviews, head, required, is_ancestor):
@@ -70,7 +69,8 @@ def review_problems(reviews, head, required, is_ancestor):
     if not required:
         return ["the profile names no required reviewer"], wait
     for who in required:
-        mine = [r for r in reviews if str(r.get("login", "")).lower() == who.lower()]
+        mine = sorted([r for r in reviews if str(r.get("login", "")).lower() == who.lower()],
+                      key=lambda r: (r.get("time") or "", r.get("id") or 0))
         if not mine:
             wait.append(f"no review by {who} yet")
             continue
@@ -87,14 +87,8 @@ def review_problems(reviews, head, required, is_ancestor):
         if mine[-1] is not good[-1] and same(mine[-1].get("commit"), head):
             why.append(f"the latest review of this head by {who} was skipped or errored")
             continue
-        if INCREMENTAL_RE.search(good[-1].get("body") or ""):
-            anchors = [i for i, r in enumerate(good) if not INCREMENTAL_RE.search(r.get("body") or "")]
-            if not anchors:
-                why.append(f"the review by {who} is incremental and no whole-range review precedes it")
-                continue
-            chain = good[anchors[-1]:]
-            if not all(is_ancestor(a["commit"], b["commit"]) for a, b in zip(chain, chain[1:])):
-                why.append(f"the incremental reviews by {who} do not cover the whole range to the head")
+        # Native final-head completion and the ledger's explicit range chain are checked separately.
+        # Commit ancestry alone does not prove what an incremental reviewer inspected.
     return why, wait
 
 
@@ -131,8 +125,12 @@ def enforcement_problems(enf, repo):
     why = []
     if not enf.get("seen"):
         why.append("the server-side branch rules and protection could not be read, so strict enforcement is unverified")
-    elif not (enf.get("strict") or enf.get("queue")):
-        why.append("no verified server-side strict up-to-date required checks or merge queue on the base branch")
+    elif not enf.get("strict"):
+        why.append("no verified server-side strict up-to-date required checks on the base branch")
+    if not enf.get("applies"):
+        why.append("strict protection is not verified to apply without bypass to this actor")
+    if enf.get("queue"):
+        why.append("the branch requires a merge queue; the supported controller path uses ordinary merge commits")
     if enf.get("linear_history"):
         why.append("the base branch requires linear history: only ordinary merge commits are supported (no squash or rebase)")
     if enf.get("merge_methods") is not None and "merge" not in enf["merge_methods"]:
@@ -200,6 +198,13 @@ def closing_problems(texts, ticket):
             for label, t in texts.items() if CLOSING_RE.search(t or "") or own.search(t or "")]
 
 
+def live_text_problems(title, body, ticket):
+    """The same audit for the title and body the SERVICE shows NOW (never the text the controller asked for): owners
+    and bots may edit a pull request, but a closing keyword next to a ticket or issue reference that appeared later
+    is a problem before the pull request is adopted, marked ready or merged. A body edited in any other way is not."""
+    return closing_problems({"the live pull request title": title, "the live pull request body": body}, ticket)
+
+
 def ref_line(ticket):
     """The one non-closing reference line every pull request of the feature carries."""
     return f"Refs {ticket}"
@@ -238,4 +243,43 @@ def mergeable_problems(pr):
     if state in (None, "unknown"):
         return [], ["the service has not computed whether the pull request is mergeable"]
     return [f"the service reports the pull request as '{state}', not clean (for example behind its base, blocked or "
-            f"conflicting); updating the branch is not automated"], []
+            f"conflicting)"], []
+
+
+def intake_problems(plan, existing):
+    if not isinstance(plan, dict) or set(plan) != {"brief", "workflow", "questions", "features"}:
+        return ["the shaping result has an unsupported contract"]
+    if not all(isinstance(plan[k], str) and plan[k].strip() for k in ("brief", "workflow")):
+        return ["the source needs a concrete brief and workflow"]
+    if not isinstance(plan["questions"], list) or not all(isinstance(q, str) for q in plan["questions"]):
+        return ["invalid source clarification contract"]
+    if plan["questions"]:
+        return ["source clarification needed: " + q for q in plan["questions"]]
+    features = plan["features"]
+    if not isinstance(features, list) or not features:
+        return ["no feature outcomes were identified"]
+    ids, titles, mapped = set(), set(), set()
+    for f in features:
+        if (not isinstance(f, dict) or set(f) != {"id", "title", "description", "depends", "existing"}
+                or not isinstance(f["id"], str) or not re.fullmatch(r"T[1-9][0-9]*", f["id"])
+                or not all(isinstance(f[k], str) and f[k].strip() for k in ("title", "description"))
+                or "done when" not in f["description"].lower()
+                or not isinstance(f["depends"], list) or not all(isinstance(x, str) for x in f["depends"])
+                or (f["existing"] is not None and (not isinstance(f["existing"], str) or f["existing"] not in existing))):
+            return ["a feature lacks an outcome, acceptance, valid dependencies or a verified existing issue"]
+        if f["id"] in ids or f["title"].casefold() in titles or (f["existing"] and f["existing"] in mapped):
+            return ["duplicate feature or existing-issue mapping"]
+        ids.add(f["id"])
+        titles.add(f["title"].casefold())
+        if f["existing"]:
+            mapped.add(f["existing"])
+    graph = {f["id"]: f["depends"] for f in features}
+    if any(x not in ids or x == fid for fid, deps in graph.items() for x in deps):
+        return ["missing or self-referential feature prerequisite"]
+    ready = set()
+    while len(ready) < len(ids):
+        new = {fid for fid, deps in graph.items() if set(deps) <= ready} - ready
+        if not new:
+            return ["feature dependency cycle"]
+        ready |= new
+    return []

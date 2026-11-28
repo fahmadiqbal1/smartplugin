@@ -701,6 +701,48 @@ class TestEvidenceIsBoundToItsRun(DeliveryCase):
                      "--revision", REV_A, "--command", "  ", contains="--command")
 
 
+class TestReviewBeforeThePullRequest(DeliveryCase):
+    """A review of the LOCAL head is recorded before any PR exists (no fake PR) and validated against the PR head."""
+
+    def local_slice(self):
+        self.init()
+        self.add_goal("G1", proofs=("p1",))
+        self.prove("G1")
+        self.record_integration()
+        self.ok("add-slice", REPO, T, "--id", "P1", "--title", "Slice P1", "--goals", "G1")
+
+    def test_a_review_of_the_local_range_is_recorded_with_no_pr_and_validated_once_the_pr_names_a_head(self):
+        self.local_slice()
+        self.review(BASE, REV_A)
+        s = self.data()["slices"]["P1"]
+        self.assertEqual((s["pr"], s["head"], [(r["from"], r["to"], r["result"]) for r in s["reviews"]]),
+                         (None, None, [(BASE, REV_A, "pass")]))
+        self.refused("slice-check", REPO, T, "P1", contains="no PR recorded")  # a review is not a PR
+        self.open_slice()  # the PR is opened at the reviewed head: the earlier review now covers it
+        self.assertIn("READY", self.ok("slice-check", REPO, T, "P1"))
+
+    def test_a_review_recorded_before_the_pr_never_covers_a_head_it_did_not_review(self):
+        self.local_slice()
+        self.review(BASE, REV_A)
+        self.evidence("G1", 1, rev=REV_B)  # the goal is proved at the new head too, so only the review is missing
+        self.open_slice(head=REV_B)
+        self.refused("slice-check", REPO, T, "P1", contains="no passing review chain covers base")
+        self.review(REV_A, REV_B)  # an incremental review that chains from the reviewed head
+        self.assertIn("READY", self.ok("slice-check", REPO, T, "P1"))
+
+    def test_a_failing_local_review_of_the_head_is_not_hidden_by_a_pass_of_another_reviewer(self):
+        self.local_slice()
+        self.review(BASE, REV_A, reviewer="r1")
+        self.review(BASE, REV_A, reviewer="r2", result="fail")
+        self.open_slice()
+        self.refused("slice-check", REPO, T, "P1", contains="by r2 is fail")
+
+    def test_a_review_of_an_unknown_slice_is_still_refused(self):
+        self.local_slice()
+        self.refused("slice-review", REPO, T, "P9", "--from", BASE, "--to", REV_A, "--reviewer", "r1", "--result", "pass",
+                     "--evidence", self.make_evidence_file("rv.txt"), contains="unknown PR slice")
+
+
 class TestTicketReference(DeliveryCase):
     def one_slice(self):
         self.init()

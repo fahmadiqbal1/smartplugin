@@ -831,7 +831,8 @@ class TestDispatchAndValidation(RunCase):
         reqs = contract.pop("requirements")  # its content is asserted in TestWorkerRequirements
         expected = {"schema": 1, "ticket": "ACME-1", "profile": PROFILE, "base": "dev", "milestone": M, "draft": "T1",
                     "slice": None, "resume": False, "outward": "controller", "goals": [], "paths": [], "risk_review": [],
-                    "blocked_paths": [], "progress": None, "feedback": [], "remote_prs": []}
+                    "blocked_paths": [], "progress": None, "feedback": [], "remote_prs": [],
+                    "review_feedback": [], "diagnosis": False}
         self.assertEqual(contract, expected)
         self.assertEqual(reqs["source"], "linear-current")
         # the edited plugin is bound with --plugin-dir; the typed report comes back through --json-schema, the worker
@@ -1078,19 +1079,22 @@ class TestDispatchAndValidation(RunCase):
         self.assertEqual(self.blockers(), ["deliver:ACME-1"])
         self.assertNotIn("which API", json.dumps(self.record()))
 
-    def test_the_same_failure_twice_pauses_the_feature_and_persists_across_restarts(self):
+    def test_repeated_failure_dispatches_targeted_diagnosis_before_persistent_owner_escalation(self):
         for _ in range(2):  # a valid report claiming progress while nothing changed
             self.responses = [self.ok()]
             self.assertEqual(self.go(once=True).status, "DISPATCHED")
-        self.assertEqual(self.blockers(), ["deliver:ACME-1"])
+        self.assertEqual(self.blockers(), [])
         self.assertEqual([r["result"] for r in self.record()["attempt_log"]], ["fail", "fail"])
-        self.assertTrue(any("DIAGNOSE" in x for x in self.log))
+        self.responses = [self.ok()]
+        self.go(once=True)
+        self.assertTrue(self.contract(self.runs[-1][0])["diagnosis"])
+        self.assertEqual(self.blockers(), ["deliver:ACME-1"])
         self.runs.clear()
         self.responses = [self.ok({"schema": 1, "ticket": "ACME-3", "status": "progress"})]
         res = self.go(once=True)  # a new session: ACME-1 stays paused and, being the current feature, nothing else starts
         self.assertEqual((res.status, self.runs), ("BLOCKED", []))
         self.assertIn("serial delivery: ACME-1 is not finished; no other feature starts", " ".join(res.lines))
-        self.assertEqual(len([r for r in self.record()["attempt_log"] if r["action"] == "deliver:ACME-1"]), 2)
+        self.assertEqual(len([r for r in self.record()["attempt_log"] if r["action"] == "deliver:ACME-1"]), 3)
 
     def test_detect_limit_uses_only_provider_supplied_information(self):
         now = self.now
@@ -2122,7 +2126,7 @@ class TestSerialRunHoldsAtTheMergeBoundary(RunCase):
         self.assertIn("ACME-1: ready", text)
         self.assertIn("serial delivery: ACME-1 is not finished; no other feature starts", text)
         self.assertIn("ACME-2 waits for ACME-1", text)
-        self.assertIn("merge is stage 3 and is held in this build", text)
+        self.assertIn("merge is not granted in this profile", text)
         ld = json.loads((self.tmp / "ledger" / PROFILE / "ACME-1" / "ledger.json").read_text(encoding="utf-8"))
         self.assertEqual(ld["slices"]["P1"]["state"], "OPEN")
         self.assertIsNone(ld["slices"]["P1"]["merge_sha"])

@@ -137,7 +137,7 @@ class DeliveryAndReview(Case):
         self.has(section(work, r"^\*\*4\. ", r"^\*\*5\. "), "INTERIM CI CHECKPOINT", "DRAFT PR", "dependency links",
                  "independent unfinished work is runnable", "return to 2b")
         self.has(section(work, r"^## Where to start", r"^## Stages"), "finalization for THIS head", "Resume 2b")
-        self.has(read(OPENPR), "FULL APPLICABLE", "gh pr ready --undo", "<base-ref>", "--base <base>")
+        self.has(read(OPENPR), "FULL APPLICABLE", "without repeated draft toggles", "<base-ref>", "--base <base>")
 
     def test_resume_routes_failed_ci_and_unrecorded_finalization(self):
         start = section(read(WORK), r"^## Where to start", r"^## Stages")
@@ -254,9 +254,9 @@ class Release(Case):
         self.assertEqual(bad, [])
 
     def test_versions_changelog_and_decision_agree(self):
-        self.assertEqual(json.loads(read(".claude-plugin/plugin.json"))["version"], "0.3.5")
-        self.assertEqual(json.loads(read(".claude-plugin/marketplace.json"))["plugins"][0]["version"], "0.3.5")
-        self.has(read("CHANGELOG.md"), "## 0.3.5 (2026-11-25)", "## 0.3.4 (2026-11-25)", "## 0.3.3 (2026-11-25)", "## 0.3.2 (2026-11-25)", "## 0.3.1 (2026-11-25)", "## 0.3.0 (2026-11-25)", "Autonomous routine delivery", "Rule 3",
+        self.assertEqual(json.loads(read(".claude-plugin/plugin.json"))["version"], "0.4.0")
+        self.assertEqual(json.loads(read(".claude-plugin/marketplace.json"))["plugins"][0]["version"], "0.4.0")
+        self.has(read("CHANGELOG.md"), "## 0.4.0 (2026-11-28)", "## 0.3.5 (2026-11-25)", "## 0.3.4 (2026-11-25)", "## 0.3.3 (2026-11-25)", "## 0.3.2 (2026-11-25)", "## 0.3.1 (2026-11-25)", "## 0.3.0 (2026-11-25)", "Autonomous routine delivery", "Rule 3",
                  "Restart Claude Code")
         self.has(section(read("DECISIONS.md"), r"^## 21\. "), "Autonomy", "Rule 3", "VERIFYING", "schema unchanged")
 

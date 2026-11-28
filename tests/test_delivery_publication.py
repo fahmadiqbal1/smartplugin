@@ -38,6 +38,7 @@ class Service:
         self.pr_repo = SLUG
         self.garbage_pr_read = False
         self.view_checks = None  # lie to the status collector (the controller must re-read at action time)
+        self.create_extra = ""  # text the service itself appends to a created pull request's body
 
     # ---- bookkeeping
     def wrote(self, op, *detail):
@@ -154,7 +155,7 @@ class Service:
             repo = "fork/acme-intake" if mode == "foreign_repo" else self.pr_repo
             self.prs[n] = {"number": n, "state": "open", "draft": True, "head": self.branches[body["head"]],
                            "branch": body["head"], "base": body["base"], "head_repo": repo, "base_repo": SLUG,
-                           "title": body["title"], "body": body["body"]}
+                           "title": body["title"], "body": body["body"] + self.create_extra}
         if mode == "crash_applied":
             raise RuntimeError("the runner died after the create")
         if mode == "timeout_applied" or mode == "timeout_lost":
@@ -193,12 +194,13 @@ class PubCase(base.RunCase):
         return super().ctx(**kw)
 
     # ---- ledger fixtures
-    def proved(self, slice_title="Slice", goal_title="Goal one", autoclose="off", head=HEAD, ticket="ACME-1"):
+    def proved(self, slice_title="Slice", goal_title="Goal one", autoclose="off", head=HEAD, ticket="ACME-1",
+               files="src/a.py"):
         """What the worker leaves behind: a goal proved at `head` and one slice, locally committed, never pushed."""
         self.lg("init", PROFILE, ticket, "--outcome", "x")
         self.lg("add-goal", PROFILE, ticket, "--id", "G1", "--title", goal_title, "--risk", "Low", "--owner",
                 "implementation-engineer", "--problem", "p", "--result", "r", "--why", "w", "--proof", "p1",
-                "--files", "src/a.py")
+                "--files", files)
         for args in (("plan-approved", "--version", "1", "--approved-by", "alice"),
                      ("move", "G1", "IN_PROGRESS"), ("move", "G1", "VERIFYING"),
                      ("evidence", "G1", "--proof", "1", "--file", str(self.evidence), "--result", "pass", "--revision",
@@ -213,6 +215,22 @@ class PubCase(base.RunCase):
     def review(self, head=HEAD, ticket="ACME-1"):
         self.lg("slice-review", PROFILE, ticket, "P1", "--from", BASE_SHA, "--to", head, "--reviewer", "r1",
                 "--result", "pass", "--evidence", str(self.evidence))
+
+    def fresh_evidence(self, head, proof=1):
+        self.lg("evidence", PROFILE, "ACME-1", "G1", "--proof", str(proof), "--file", str(self.evidence), "--result",
+                "pass", "--revision", head, "--command", "pytest")
+
+    def reads(self):
+        """How many times the service (gh) was asked anything so far: a run that read nothing made no read-back."""
+        return sum(1 for c in self.svc.calls if c[0] == "gh")
+
+    def late_pr(self, **over):
+        """The pull request of a create whose answer was lost: it shows up later, exactly as the create asked."""
+        n, self.svc.next_pr = self.svc.next_pr, self.svc.next_pr + 1
+        create = self.svc.ops("create")[0]
+        self.svc.prs[n] = {"number": n, "state": "open", "draft": True, "head": HEAD, "branch": BRANCH, "base": "dev",
+                           "head_repo": SLUG, "base_repo": SLUG, "title": create[2], "body": create[3], **over}
+        return n
 
     def ledger(self, ticket="ACME-1"):
         return json.loads((self.tmp / "ledger" / PROFILE / ticket / "ledger.json").read_text(encoding="utf-8"))
@@ -274,7 +292,7 @@ class TestPublicationPath(PubCase):
         self.assertEqual(self.record()["tickets"][f"{P}/{base.M}/T1"]["status"], "pr_ready")
         # merge stays explicitly held: nothing merges, the ledger slice is not merged, the feature is not complete
         text = " ".join(res.lines)
-        self.assertIn("merge is stage 3 and is held in this build", text)
+        self.assertIn("merge is not granted in this profile", text)
         ld = self.ledger()
         self.assertEqual((ld["slices"]["P1"]["state"], ld["slices"]["P1"]["merge_sha"]), ("OPEN", None))
         self.assertNotEqual(ld["ticket_state"], "COMPLETE")
@@ -312,20 +330,10 @@ class TestPublicationPath(PubCase):
         self.assertEqual([(e["intent"]["op"], e["state"]) for e in self.outward()],
                          [("push", "done"), ("pr", "done"), ("push", "done")])
 
-    def test_a_fix_is_never_pushed_over_a_pull_request_that_is_already_ready_for_review(self):
-        self.proved()
-        self.publish_draft()
-        self.review()
-        self.svc.set_checks(HEAD)
-        self.go(once=True)  # ready
-        self.assertFalse(self.svc.prs[21]["draft"])
-        self.local["head"] = NEW_HEAD
-        self.lg("evidence", PROFILE, "ACME-1", "G1", "--proof", "1", "--file", str(self.evidence), "--result", "pass",
-                "--revision", NEW_HEAD, "--command", "pytest")
-        res = self.go(once=True)
-        self.assertEqual(res.status, "HELD")
-        self.assertIn("converting it back to a draft is not part of this build", " ".join(res.lines))
-        self.assertEqual(len(self.svc.ops("push")), 1)
+    # The former test here required the owner for ANY fix to a ready pull request ("converting it back to a draft is not
+    # part of this build"). Ordinary review findings arrive after ready, so that behavior is replaced by
+    # TestFixesToAReadyPullRequest: a scoped fix to an OWNED ready pull request is pushed with the same gates, and the
+    # old head's proof, review and checks do not carry over.
 
 
 class TestRecovery(PubCase):
@@ -832,6 +840,485 @@ class TestWorkerAndGates(PubCase):
         code, out = self.quiet(dr.main, "status", "--product", P)
         self.assertEqual(code, 0)
         self.assertIn("outward writes (push, pull request, ready): pending 0, unknown 0, done 0, planned 0", out)
+
+
+class TestRiskReviewBeforePublication(PubCase):
+    """A covered CI or authentication path is published only with a recorded passing review of exactly the final head,
+    read from the ledger (never a constant, never a worker's claim). Such a review exists BEFORE any pull request."""
+
+    def covered_auth_feature(self):
+        self.proved(files="src/auth.py")
+        self.svc.files = ["src/auth.py"]
+
+    def assert_not_published(self, res):
+        self.assertEqual(res.status, "HELD")
+        self.assertIn("need a recorded risk review of the final head", " ".join(res.lines))
+        self.assertEqual((self.svc.writes, self.outward()), ([], []))
+
+    def test_a_covered_auth_path_is_not_pushed_with_zero_reviews(self):
+        self.covered_auth_feature()
+        self.assert_not_published(self.go())
+
+    def test_a_review_that_does_not_count_never_unlocks_the_push(self):
+        def slice_review(frm, to, result="pass"):
+            self.lg("slice-review", PROFILE, "ACME-1", "P1", "--from", frm, "--to", to, "--reviewer", "r1", "--result",
+                    result, "--evidence", str(self.evidence))
+        cases = {
+            "a review of an older head (the head moved)": lambda: slice_review(BASE_SHA, "9" * 40),
+            "a chain that does not start at the base": lambda: slice_review(FOREIGN, HEAD),
+            "an incomplete review of the head": lambda: slice_review(BASE_SHA, HEAD, "incomplete"),
+            "a pass later withdrawn by a failing review of the head": lambda: (slice_review(BASE_SHA, HEAD),
+                                                                               slice_review(BASE_SHA, HEAD, "fail")),
+        }
+        for name, record in cases.items():
+            with self.subTest(case=name):
+                self.setUp()
+                self.covered_auth_feature()
+                record()
+                self.assert_not_published(self.go())
+
+    def test_a_covered_auth_change_with_a_passing_review_of_the_final_head_is_published_without_a_worker(self):
+        self.covered_auth_feature()
+        self.review()  # BASE_SHA..HEAD recorded with no pull request yet
+        s = self.ledger()["slices"]["P1"]
+        self.assertEqual((s["pr"], s["head"], len(s["reviews"])), (None, None, 1))
+        self.publish_draft()
+        s = self.ledger()["slices"]["P1"]
+        self.assertEqual((s["pr"], s["head"], len(s["reviews"])), (21, HEAD, 1))
+        # the same review now validates against the pull request head: no second review, no worker, then ready
+        self.svc.set_checks(HEAD)
+        self.assertEqual(self.go().status, "READY_HELD")
+        self.assertEqual([w[0] for w in self.svc.writes], ["push", "create", "ready"])
+        self.assertEqual(self.runs, [])
+
+    def test_a_later_head_needs_its_own_review_before_the_covered_path_is_pushed_again(self):
+        self.covered_auth_feature()
+        self.review()
+        self.publish_draft()
+        self.local["head"] = NEW_HEAD
+        self.fresh_evidence(NEW_HEAD)
+        res = self.go(once=True)
+        self.assertEqual(res.status, "HELD")
+        self.assertIn("need a recorded risk review of the final head", " ".join(res.lines))
+        self.assertEqual(len(self.svc.ops("push")), 1)
+        self.lg("slice-review", PROFILE, "ACME-1", "P1", "--from", HEAD, "--to", NEW_HEAD, "--reviewer", "r1", "--result",
+                "pass", "--evidence", str(self.evidence))  # an incremental review that chains from the reviewed head
+        self.assertEqual(self.go(once=True).status, "DISPATCHED")
+        self.assertEqual(self.svc.branches[BRANCH], NEW_HEAD)
+
+    def test_routine_paths_need_no_review_before_the_draft_checkpoint(self):
+        self.proved()
+        self.go(once=True)
+        self.assertEqual([w[0] for w in self.svc.writes], ["push"])
+
+
+class TestLiveTextAudit(PubCase):
+    """The title and body the SERVICE shows are audited for closing references before a pull request is adopted and
+    before it is made ready. A benign edit by an owner or a bot is not a reason to stop."""
+
+    def closing_blocker(self):
+        return [b for b in self.record()["blockers"] if not b.get("unblocked")][0]
+
+    def test_a_closing_reference_the_service_added_during_create_is_not_adopted_and_blocks_explicitly(self):
+        self.proved()
+        self.go(once=True)  # push
+        self.svc.create_extra = "\n\nCloses ACME-1"
+        res = self.go(once=True)
+        self.assertEqual(res.status, "HELD")
+        self.assertIn("closing reference", " ".join(res.lines))
+        self.assertEqual(self.ledger()["slices"]["P1"]["pr"], None)  # never recorded as the successful PR
+        self.assertNotIn("pr_open", json.dumps(self.record().get("tickets") or {}))
+        self.assertEqual([e["state"] for e in self.outward()], ["done", "unknown"])
+        self.assertEqual(self.blockers(), ["deliver:ACME-1"])
+        self.assertIn("closing reference", self.closing_blocker()["reason"])
+        for _ in range(2):  # every run reads it back; it stays blocked and nothing is created again
+            self.assertEqual(self.go().status, "PAUSED")
+        self.assertEqual(len(self.svc.ops("create")), 1)
+        self.assertEqual(self.ledger()["slices"]["P1"]["pr"], None)
+        # the owner edits the closing reference out: it is then adopted by the next run, with no resume needed
+        self.svc.prs[21]["body"] = self.svc.prs[21]["body"].replace("\n\nCloses ACME-1", "")
+        self.responses = [self.review_worker()]
+        self.go()
+        self.assertEqual(self.ledger()["slices"]["P1"]["pr"], 21)
+        self.assertEqual(self.blockers(), [])
+        self.assertEqual(len(self.svc.ops("create")), 1)
+
+    def test_a_benign_edit_of_the_body_is_tolerated_and_the_pull_request_is_adopted(self):
+        self.proved()
+        self.go(once=True)
+        self.svc.create_extra = "\n\nSummary by a review bot: renames a helper. Fixes the flaky wording."
+        self.assertEqual(self.go(once=True).status, "DISPATCHED")
+        entries = self.outward()
+        self.assertEqual([e["state"] for e in entries], ["done", "done"])
+        self.assertNotEqual(dr.digest(self.svc.prs[21]["body"]), entries[1]["intent"]["body_sha256"])  # it differs
+        self.assertIn("body was edited", entries[1]["history"][-1]["note"])
+        self.assertEqual(self.ledger()["slices"]["P1"]["pr"], 21)
+        self.assertEqual(self.blockers(), [])
+
+    def test_an_exact_body_match_needs_no_edit_note(self):
+        self.proved()
+        self.publish_draft()
+        self.assertNotIn("edited", self.outward()[1]["history"][-1]["note"])
+
+    def test_a_closing_reference_is_not_found_by_identity_after_the_owner_resumes(self):
+        self.proved()
+        self.go(once=True)
+        self.svc.create_mode = "timeout_lost"
+        self.assertEqual(self.go(once=True).status, "HELD")
+        n = self.late_pr(body=self.svc.ops("create")[0][3] + "\nResolves ACME-1")
+        self.assertEqual(self.go().status, "PAUSED")  # read back automatically: visible, but not adoptable
+        self.assertEqual(self.quiet(dr.main, "resume", "--product", P, "--by", "owner", "--note", "looked",
+                                    "--ticket", "ACME-1")[0], 0)
+        res = self.go()
+        self.assertEqual(res.status, "HELD")
+        self.assertIn("closing keyword next to a ticket or issue reference", " ".join(res.lines))
+        self.assertIn("not adopted and no second one is created", " ".join(res.lines))
+        self.assertEqual((len(self.svc.ops("create")), self.ledger()["slices"]["P1"]["pr"]), (1, None))
+        self.assertEqual(self.svc.prs[n]["number"], n)  # it is visible, and still not adopted
+
+    def test_a_closing_reference_added_after_the_pr_was_recorded_stops_ready_until_it_is_removed(self):
+        self.proved()
+        self.publish_draft()
+        self.review()
+        self.svc.set_checks(HEAD)
+        original = self.svc.prs[21]["body"]
+        self.svc.prs[21]["body"] = original + "\nFixes ACME-1"
+        res = self.go(once=True)
+        self.assertEqual(res.status, "HELD")
+        self.assertIn("the live pull request body has a closing keyword", " ".join(res.lines))
+        self.assertEqual(self.svc.ops("ready"), [])
+        # a benign edit (even one that names the ticket in plain prose) is not a reason to stop
+        self.svc.prs[21]["body"] = original + "\n\nbot summary: nothing else to say, see ACME-1 for context"
+        self.assertEqual(self.go(once=True).status, "DISPATCHED")
+        self.assertEqual(len(self.svc.ops("ready")), 1)
+        self.assertFalse(self.svc.prs[21]["draft"])
+
+    def test_a_closing_title_is_audited_too(self):
+        self.proved()
+        self.publish_draft()
+        self.review()
+        self.svc.set_checks(HEAD)
+        self.svc.prs[21]["title"] = "Resolves ACME-1"
+        res = self.go(once=True)
+        self.assertEqual(res.status, "HELD")
+        self.assertIn("the live pull request title has a closing keyword", " ".join(res.lines))
+        self.assertEqual(self.svc.ops("ready"), [])
+
+    def test_the_pure_live_text_gate_is_what_a_merge_step_must_call(self):
+        # no merge path exists in this build (it is the next slice); the gate it must use before a merge is pure
+        g = dr.gates
+        self.assertTrue(g.live_text_problems("ACME-1: x", "Refs ACME-1\nCloses ACME-1", "ACME-1"))
+        self.assertTrue(g.live_text_problems("Resolves ACME-1", "Refs ACME-1", "ACME-1"))
+        self.assertTrue(g.live_text_problems("ACME-1: x", "Refs ACME-1\nfixes #12", "ACME-1"))
+        self.assertEqual(g.live_text_problems("ACME-1: x", "Refs ACME-1\n\nbot summary, see ACME-1", "ACME-1"), [])
+        self.assertNotIn("ACME-1", " ".join(g.live_text_problems("ACME-1: x", "Closes ACME-1", "ACME-1")))  # not echoed
+
+
+class TestUnknownOutcomeReconciliation(PubCase):
+    """A hold the journal itself created for an unknown outcome is read back by the controller on every run; any
+    other hold, and the owner's stop, still pauses with no service read."""
+
+    def lost_create(self):
+        self.proved()
+        self.go(once=True)
+        self.svc.create_mode = "timeout_lost"
+        self.assertEqual(self.go(once=True).status, "HELD")
+        self.assertEqual(self.blockers(), ["deliver:ACME-1"])
+        self.svc.create_mode = "ok"
+
+    def test_a_late_visible_pr_is_adopted_and_recorded_on_the_next_run_with_no_second_create(self):
+        self.lost_create()
+        history = len(self.outward()[1]["history"])
+        for _ in range(2):  # not visible yet: read back each run, still unknown, nothing new recorded or repeated
+            before = self.reads()
+            self.assertEqual(self.go().status, "PAUSED")
+            self.assertGreater(self.reads(), before)
+        self.assertEqual(len(self.outward()[1]["history"]), history)
+        self.assertEqual(len(self.svc.ops("create")), 1)
+        n = self.late_pr()
+        before = self.reads()
+        self.responses = [self.review_worker()]
+        self.go()  # no owner action
+        self.assertGreater(self.reads(), before)
+        self.assertEqual(len(self.svc.ops("create")), 1)
+        self.assertEqual(self.ledger()["slices"]["P1"]["pr"], n)
+        self.assertEqual([e["state"] for e in self.outward()], ["done", "done"])
+        self.assertEqual(self.outward()[1]["remote_id"], str(n))
+        self.assertEqual(self.blockers(), [])
+        released = [b for b in self.record()["blockers"] if b["action"] == "deliver:ACME-1"][0]
+        self.assertEqual(released["unblocked"]["by"], "delivery-run")
+        self.assertEqual(self.record()["tickets"][f"{P}/{base.M}/T1"]["status"], "pr_open")
+
+    def test_a_hold_that_is_not_the_journals_own_still_pauses_with_no_service_read(self):
+        self.lost_create()
+        n = self.late_pr()
+        data = self.record()  # a record written before the tag existed: the hold is not known to be the journal's
+        for b in data["blockers"]:
+            b.pop("journal_hold", None)
+        self.save_record(data)
+        before = len(self.svc.calls)
+        self.assertEqual(self.go().status, "PAUSED")
+        self.assertEqual(len(self.svc.calls), before)
+        self.assertEqual(self.ledger()["slices"]["P1"]["pr"], None)
+
+        def owner_hold(p, d):  # the owner replaces the hold with one of their own
+            dr.pf(dr.portfolio.cmd_unblock, p, d, action="deliver:ACME-1", by="owner", note="looking")
+            dr.block(p, d, "deliver:ACME-1", "the owner is checking the branch", "the owner resumes")
+        dr.update(P, owner_hold)
+        self.assertEqual(self.go().status, "PAUSED")
+        self.assertEqual(len(self.svc.calls), before)
+        self.assertEqual(self.outward()[1]["state"], "unknown")
+        # the owner's resume still works as before: found by its identity, never created twice
+        self.assertEqual(self.quiet(dr.main, "resume", "--product", P, "--by", "owner", "--note", "read it",
+                                    "--ticket", "ACME-1")[0], 0)
+        self.responses = [self.review_worker()]
+        self.go()
+        self.assertEqual((len(self.svc.ops("create")), self.ledger()["slices"]["P1"]["pr"]), (1, n))
+
+    def test_an_owner_stop_pauses_before_any_read_back_and_resuming_it_lets_the_journal_hold_be_read(self):
+        self.lost_create()
+        n = self.late_pr()
+        self.assertEqual(self.quiet(dr.main, "stop", "--product", P, "--by", "owner", "--reason", "wait")[0], 0)
+        before = len(self.svc.calls)
+        self.assertEqual(self.go().status, "STOPPED")
+        self.assertEqual(len(self.svc.calls), before)
+        self.assertEqual(self.ledger()["slices"]["P1"]["pr"], None)
+        self.assertEqual(self.quiet(dr.main, "resume", "--product", P, "--by", "owner", "--note", "ok")[0], 0)
+        self.responses = [self.review_worker()]
+        self.go()
+        self.assertEqual((len(self.svc.ops("create")), self.ledger()["slices"]["P1"]["pr"]), (1, n))
+
+    def test_an_unreadable_service_leaves_the_hold_and_repeats_nothing(self):
+        self.lost_create()
+        self.late_pr()
+        self.svc.garbage_pr_read = True
+        res = self.go()
+        self.assertEqual(res.status, "HELD")
+        self.assertEqual((self.blockers(), self.outward()[1]["state"]), (["deliver:ACME-1"], "unknown"))
+        self.assertEqual(len(self.svc.ops("create")), 1)
+
+
+class TestFixesToAReadyPullRequest(PubCase):
+    """Ordinary review findings arrive after ready: a scoped fix to an OWNED ready pull request is pushed with the
+    same gates and no ready -> draft -> ready toggle, and nothing of the old head (proof, review, checks) counts."""
+
+    def ready_pr(self):
+        self.proved()
+        self.publish_draft()
+        self.review()
+        self.svc.set_checks(HEAD)
+        self.go(once=True)
+        self.assertFalse(self.svc.prs[21]["draft"])
+        self.assertEqual([w[0] for w in self.svc.writes], ["push", "create", "ready"])
+
+    def fix_commit(self, proved=True):
+        self.local["head"] = NEW_HEAD
+        self.svc.messages = ["add the feature", "address the review"]
+        if proved:
+            self.fresh_evidence(NEW_HEAD)
+
+    def test_a_scoped_fix_is_pushed_to_an_owned_ready_pr_and_the_old_head_proves_nothing(self):
+        self.ready_pr()
+        self.fix_commit()
+        self.assertEqual(self.go(once=True).status, "DISPATCHED")
+        self.assertEqual(self.svc.ops("push")[1], ("push", BRANCH, NEW_HEAD, HEAD))
+        self.assertFalse(self.svc.prs[21]["draft"])  # never converted back to a draft
+        self.assertEqual(self.go(once=True).status, "DISPATCHED")  # the service shows the new head: the ledger names it
+        s = self.ledger()["slices"]["P1"]
+        self.assertEqual((s["head"], [h["head"] for h in s["head_history"]]), (NEW_HEAD, [HEAD]))
+        ld = dr.ledger_data(self.ctx(), "ACME-1")
+        self.assertTrue(any("no passing review chain covers" in x for x in dr.ledger.slice_problems(ld, "P1", None)))
+        # the green checks and the review of the OLD head do not make the new head ready: the worker records the review
+        self.responses = [self.review_worker(NEW_HEAD)]
+        res = self.go()
+        self.assertEqual(res.status, "IDLE")
+        self.assertIn("required checks on the head are none", " ".join(res.lines))  # fresh checks are required
+        self.assertEqual(len(self.runs), 1)  # the fresh review was needed
+        self.assertTrue(any("no passing review" in x for x in self.contract(self.runs[0][0])["feedback"]))
+        self.assertEqual(len(self.svc.ops("ready")), 1)
+        self.svc.set_checks(NEW_HEAD)
+        self.assertEqual(self.go().status, "READY_HELD")
+        self.assertEqual([w[0] for w in self.svc.writes], ["push", "create", "ready", "push"])  # no toggle, no 2nd create
+
+    def test_an_owner_stop_blocks_the_fix_push(self):
+        self.ready_pr()
+        self.fix_commit()
+        self.assertEqual(self.quiet(dr.main, "stop", "--product", P, "--by", "owner", "--reason", "wait")[0], 0)
+        self.assertEqual(self.go(once=True).status, "STOPPED")
+        self.assertEqual(len(self.svc.ops("push")), 1)
+
+    def test_an_owner_stop_recorded_between_the_checks_and_the_intent_means_no_fix_push(self):
+        self.ready_pr()
+        self.fix_commit()
+        real = dr.publication_problems
+
+        def stop_then_check(*a, **kw):
+            out = real(*a, **kw)
+            self.assertEqual(self.quiet(dr.main, "stop", "--product", P, "--by", "owner", "--reason", "wait")[0], 0)
+            return out
+        with mock.patch.object(dr, "publication_problems", stop_then_check):
+            res = self.go(once=True)
+        self.assertEqual(res.status, "HELD")
+        self.assertIn("delivery-run is recorded", " ".join(res.lines))
+        self.assertEqual(len(self.svc.ops("push")), 1)
+
+    def test_a_ready_pr_this_controller_did_not_open_is_not_pushed_over(self):
+        self.ready_pr()
+        self.fix_commit()
+        data = self.record()
+        for e in data["journal"].values():
+            if e["kind"] == dr.OUTWARD and e["intent"]["op"] == "pr":
+                e["remote_id"] = None  # the journal does not show who opened pull request 21
+        self.save_record(data)
+        res = self.go(once=True)
+        self.assertEqual(res.status, "HELD")
+        self.assertIn("does not show that it opened it", " ".join(res.lines))
+        self.assertEqual(len(self.svc.ops("push")), 1)
+
+    def test_an_unproved_fix_commit_is_never_pushed_to_a_ready_pr(self):
+        self.ready_pr()
+        self.fix_commit(proved=False)
+        self.responses = [self.ok()]
+        self.assertEqual(self.go(once=True).status, "DISPATCHED")
+        self.assertEqual((len(self.svc.ops("push")), len(self.runs)), (1, 1))  # the worker is needed, nothing is pushed
+
+    def test_a_covered_auth_fix_to_a_ready_pr_needs_the_review_of_the_new_head(self):
+        self.proved(files="src/auth.py")
+        self.svc.files = ["src/auth.py"]
+        self.review()
+        self.publish_draft()
+        self.svc.set_checks(HEAD)
+        self.go(once=True)
+        self.assertFalse(self.svc.prs[21]["draft"])
+        self.fix_commit()
+        res = self.go(once=True)
+        self.assertEqual(res.status, "HELD")
+        self.assertIn("need a recorded risk review of the final head", " ".join(res.lines))
+        self.assertEqual(len(self.svc.ops("push")), 1)
+
+
+class TestInterimCiCheckpoint(PubCase):
+    """A reviewed, locally proved diff may be published as a DRAFT while goals wait only for hosted CI; nothing is
+    verified early and nothing else incomplete qualifies. Ready and merge still need every goal VERIFIED."""
+
+    CI = "hosted CI is green on the exact head"
+
+    def goal(self, gid, proofs=("p1",), depends=""):
+        args = ["add-goal", PROFILE, "ACME-1", "--id", gid, "--title", f"Goal {gid}", "--risk", "Low", "--owner",
+                "implementation-engineer", "--problem", "p", "--result", "r", "--why", "w", "--files", "src/a.py"]
+        if depends:
+            args += ["--depends", depends]
+        for p in proofs:
+            args += ["--proof", p]
+        self.lg(*args)
+
+    def first_goal(self, proofs=("unit tests pass locally", CI), evidence=(1,), state="VERIFYING", result="pass",
+                   at=HEAD):
+        self.lg("init", PROFILE, "ACME-1", "--outcome", "x")
+        self.goal("G1", proofs)
+        self.lg("plan-approved", PROFILE, "ACME-1", "--version", "1", "--approved-by", "alice")
+        self.lg("move", PROFILE, "ACME-1", "G1", "IN_PROGRESS")
+        if state == "VERIFYING":
+            self.lg("move", PROFILE, "ACME-1", "G1", "VERIFYING")
+        for i in evidence:
+            self.lg("evidence", PROFILE, "ACME-1", "G1", "--proof", str(i), "--file", str(self.evidence), "--result",
+                    result, "--revision", at, "--command", "pytest")
+
+    def slice_of(self, goals="G1,G2"):
+        self.lg("linear-integration", PROFILE, "ACME-1", "--autoclose", "off", "--evidence", str(self.evidence),
+                "--checked-by", "alice")
+        self.lg("add-slice", PROFILE, "ACME-1", "--id", "P1", "--title", "Slice", "--goals", goals)
+
+    def problems(self, checkpoint=True, head=HEAD):
+        return dr.local_proof_problems(dr.ledger_data(self.ctx(), "ACME-1"), "P1", head, checkpoint)
+
+    def classify(self):
+        return dr.classify(self.ctx(), {"ticket": "ACME-1"}, self.local, lambda t: self.svc.view(t))
+
+    def test_a_draft_is_published_to_obtain_hosted_ci_without_fabricating_any_proof(self):
+        self.first_goal()
+        self.goal("G2", depends="G1")
+        self.slice_of()
+        self.assertEqual(self.problems(checkpoint=False), ["G1 is VERIFYING, not VERIFIED", "G2 is PENDING, not VERIFIED"])
+        self.assertEqual(self.problems(checkpoint=True), [])
+        self.publish_draft()
+        self.assertTrue(self.svc.prs[21]["draft"])
+        ld = self.ledger()
+        self.assertEqual((ld["goals"]["G1"]["state"], ld["goals"]["G2"]["state"]), ("VERIFYING", "PENDING"))
+        self.assertEqual([e["proof"] for e in ld["goals"]["G1"]["evidence"]], [1])  # nothing was recorded for hosted CI
+        self.assertEqual(ld["slices"]["P1"]["pr"], 21)
+        # the worker records the review of the head; the hosted checks are then WAITED for (no worker per poll)
+        self.responses = [self.review_worker()]
+        res = self.go()
+        self.assertEqual((res.status, len(self.runs)), ("IDLE", 1))
+        self.assertIn("required checks on the head are none", " ".join(res.lines))
+        self.svc.set_checks(HEAD, None)
+        res = self.go()
+        self.assertEqual((res.status, len(self.runs)), ("IDLE", 1))
+        self.assertIn("required checks on the head are", " ".join(res.lines))
+        # green: the worker verifies the CI goal from that evidence; the controller never marks it ready meanwhile
+        self.svc.set_checks(HEAD)
+        c = self.classify()
+        self.assertEqual(c["kind"], "workable")
+        self.assertIn("G1 is VERIFYING", " ".join(c["why"]))
+        self.assertEqual(self.svc.ops("ready"), [])
+        self.assertTrue(dr.ledger.slice_problems(dr.ledger_data(self.ctx(), "ACME-1"), "P1", None))  # ready: full proof
+
+    def test_other_incomplete_states_never_qualify_and_nothing_is_published(self):
+        ci_only = (self.CI,)
+        local_two = ("unit tests pass locally", "integration tests pass locally")
+        cases = {
+            "a local proof line has no evidence": dict(first=dict(proofs=local_two), extra="G2"),
+            "local evidence failed": dict(first=dict(result="fail"), extra="G2"),
+            "local evidence is for another head": dict(first=dict(at="9" * 40), extra="G2"),
+            "the goal is still IN_PROGRESS": dict(first=dict(state="IN_PROGRESS", evidence=()), extra="G2"),
+            "every proof line waits for hosted CI, nothing passed locally": dict(
+                first=dict(proofs=ci_only, evidence=()), extra="G2"),
+            "VERIFYING with no line left for hosted CI": dict(first=dict(proofs=local_two, evidence=(1, 2)), extra="G2"),
+            "a PENDING goal that no CI goal blocks": dict(first={}, extra="G3"),
+            "a READY goal in the slice": dict(first={}, extra="G5"),
+        }
+        for name, case in cases.items():
+            with self.subTest(case=name):
+                self.setUp()
+                self.first_goal(**case["first"])
+                if case["extra"] == "G2":
+                    self.goal("G2", depends="G1")
+                elif case["extra"] == "G3":
+                    self.goal("G4")  # READY, outside the slice
+                    self.goal("G3", depends="G4")
+                else:
+                    self.goal("G5")
+                self.slice_of("G1," + case["extra"])
+                self.assertTrue(self.problems(checkpoint=True), name)
+                self.responses = [self.ok()]
+                self.assertEqual(self.go(once=True).status, "DISPATCHED")
+                self.assertEqual((self.svc.writes, len(self.runs)), ([], 1))  # the worker is needed; nothing is published
+
+    def test_dependents_are_found_through_the_ledgers_links_not_titles_and_transitively(self):
+        self.first_goal()
+        self.goal("G2", depends="G1")
+        self.goal("G3", depends="G2")  # blocked by the CI goal only through G2
+        self.slice_of("G1,G2,G3")
+        self.assertEqual(self.problems(), [])
+
+    def test_the_checkpoint_is_for_a_draft_only(self):
+        self.first_goal()
+        self.goal("G2", depends="G1")
+        self.slice_of()
+        self.publish_draft()
+        self.review()
+        self.local["head"] = NEW_HEAD
+        self.fresh_evidence(NEW_HEAD)  # the local proof of G1 at the new head; the hosted line still waits
+        self.assertEqual(self.classify()["kind"], "publish")  # a draft: the fix is pushed
+        self.svc.prs[21]["draft"] = False
+        c = self.classify()  # a ready PR needs the full proof for any push
+        self.assertEqual(c["kind"], "workable")
+        self.assertIn("is not proved", " ".join(c["why"]))
+        self.assertTrue(self.problems(checkpoint=False, head=NEW_HEAD))
+        self.svc.prs[21]["draft"] = True
+        self.assertEqual(self.go(once=True).status, "DISPATCHED")
+        self.assertEqual(self.svc.ops("push")[1][2], NEW_HEAD)
 
 
 if __name__ == "__main__":

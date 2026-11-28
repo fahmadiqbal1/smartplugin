@@ -136,3 +136,7 @@ Keeps Status and Done when in step with the branch. Everything in rules 2 to 7 a
 - **Done-when tick boxes.** Tick an item only when its goal or check is VERIFIED in the ledger or a named test passed in saved output this run. Replace `- [ ]` with `- [X]` on that line only and append the evidence in brackets (test name or commit, date). An item whose evidence is partial stays unticked with a `[partial: ...]` note.
 - **Agent notes.** Append commit rows after the last row of the commit table.
 - Never reword a teammate's commit or rewrite their lines in the ticket; describe what changed in the new subsection instead.
+
+## Scoped controller completion
+
+The headless controller may change only the workflow state when the owner explicitly granted ticket updates and named a completed state, after all feature PRs, fixes and integrated acceptance pass. It validates the actual team/project, effective state membership and native readback. This separate path changes no title, description, assignee, labels or client content; interactive edits retain the team rules above.

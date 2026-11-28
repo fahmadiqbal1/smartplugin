@@ -49,7 +49,7 @@ MAX_BODY = 1 << 20
 
 THREADS_QUERY = ("query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name)"
                  "{pullRequest(number:$number){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor}"
-                 "nodes{isResolved isOutdated comments(first:1){nodes{path body}}}}}}}")
+                 "nodes{id isResolved isOutdated comments(first:1){nodes{databaseId path body author{login}}}}}}}}")
 READY_MUTATION = ("mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id})"
                   "{pullRequest{isDraft}}}")
 VIEWER_QUERY = "query{viewer{id name email}}"
@@ -171,6 +171,7 @@ class GitHub:
         except (KeyError, TypeError, AttributeError):
             raise CollectorError("pull request: an unexpected shape")
         if (out["number"] != number or out["state"] not in ("open", "closed", "merged")
+                or (out["state"] == "merged" and not out["merge_sha"])
                 or not isinstance(out["head"], str) or not SHA_RE.match(out["head"])
                 or not isinstance(out["branch"], str) or not BRANCH_RE.match(out["branch"])
                 or not isinstance(out["base"], str) or not BRANCH_RE.match(out["base"])
@@ -225,14 +226,18 @@ class GitHub:
             if not isinstance(r, dict) or not isinstance(r.get("name"), str):
                 raise CollectorError("check runs: an unexpected shape")
             app = r["app"].get("slug") if isinstance(r.get("app"), dict) else None
-            out.append({"name": r["name"], "app": app if isinstance(app, str) and APP_RE.match(app) else None,
+            out.append({"name": r["name"], "id": r.get("id"),
+                        "title": text((r.get("output") or {}).get("title"), None),
+                        "summary": text((r.get("output") or {}).get("summary"), None),
+                        "app": app if isinstance(app, str) and APP_RE.match(app) else None,
                         "status": r.get("status"), "conclusion": r.get("conclusion"), "head_sha": r.get("head_sha")})
         if statuses:
             for r in self.pages(f"repos/{self.slug}/commits/{sha}/status", "commit statuses", "statuses"):
                 if not isinstance(r, dict) or not isinstance(r.get("context"), str):
                     raise CollectorError("commit statuses: an unexpected shape")
                 st = r.get("state")
-                out.append({"name": r["context"], "app": "status", "status": "in_progress" if st == "pending" else "completed",
+                out.append({"name": r["context"], "id": r.get("id"), "description": text(r.get("description"), None),
+                            "app": "status", "status": "in_progress" if st == "pending" else "completed",
                             "conclusion": "failure" if st == "error" else st, "head_sha": sha})
         return out
 
@@ -243,8 +248,8 @@ class GitHub:
             if (not isinstance(r, dict) or not isinstance(user, dict) or not isinstance(user.get("login"), str)
                     or not isinstance(r.get("state"), str) or not isinstance(r.get("commit_id"), str)):
                 raise CollectorError("reviews: an unexpected shape")
-            out.append({"login": user["login"], "type": user.get("type"), "state": r["state"],
-                        "commit": r["commit_id"], "body": text(r.get("body")), "time": r.get("submitted_at")})
+            out.append({"id": r.get("id"), "login": user["login"], "type": user.get("type"), "state": r["state"],
+                        "commit": r["commit_id"], "body": text(r.get("body"), None), "time": r.get("submitted_at")})
         return out
 
     def threads(self, number):
@@ -258,11 +263,25 @@ class GitHub:
             try:
                 block = data["repository"]["pullRequest"]["reviewThreads"]
                 for n in block["nodes"]:
-                    out.append({"resolved": n["isResolved"] is True, "outdated": n["isOutdated"] is True})
+                    first = n["comments"]["nodes"][0] if n["comments"]["nodes"] else {}
+                    out.append({"id": n["id"], "resolved": n["isResolved"] is True,
+                                "outdated": n["isOutdated"] is True, "body": text(first.get("body"), None),
+                                "comment_id": first.get("databaseId"),
+                                "path": first.get("path"), "author": (first.get("author") or {}).get("login")})
                 more, after = block["pageInfo"]["hasNextPage"] is True, block["pageInfo"]["endCursor"]
             except (KeyError, TypeError):
                 raise CollectorError("review threads: an unexpected shape")
             if not more:
+                if out:
+                    comments = self.pages(f"repos/{self.slug}/pulls/{number}/comments", "review comments")
+                    for thread in out:
+                        root = thread["comment_id"]
+                        if not is_int(root):
+                            raise CollectorError("review thread has no native root comment identity")
+                        replies = [c for c in comments if c.get("id") == root or c.get("in_reply_to_id") == root]
+                        if not any(c.get("id") == root for c in replies):
+                            raise CollectorError("review thread comment listing is incomplete")
+                        thread["body"] = "\n\n".join(text(c.get("body"), None) for c in sorted(replies, key=lambda c: c["id"]))
                 return out
             if not (isinstance(after, str) and OPAQUE_RE.match(after)):
                 raise CollectorError("review threads: an unusable cursor")
@@ -310,7 +329,8 @@ class GitHub:
         """What the SERVER enforces on the base branch, from effective rulesets and classic protection: strict
         (up-to-date) required status checks, a merge queue, linear history, allowed merge methods. `seen` lists the
         sources that could be read; an unreadable source proves nothing."""
-        out = {"strict": False, "queue": False, "linear_history": False, "merge_methods": None, "seen": []}
+        out = {"strict": False, "queue": False, "linear_history": False, "merge_methods": None, "seen": [],
+               "applies": False}
         try:
             rules = self.get(f"repos/{self.slug}/rules/branches/{need_branch(base)}", "branch rules", missing_ok=True)
         except CollectorError:
@@ -341,6 +361,12 @@ class GitHub:
                 section = prot.get(key)
                 if isinstance(section, dict) and section.get(field) is True:
                     out[flag] = True
+            # The narrow supported atomic constraint: classic strict checks enforced for administrators too.
+            # Ruleset-only/bypass configurations are held rather than simulated by a local IAM model.
+            checks = prot.get("required_status_checks") or {}
+            out["applies"] = (isinstance(rules, list) and not rules and checks.get("strict") is True
+                              and bool(checks.get("checks") or checks.get("contexts"))
+                              and (prot.get("enforce_admins") or {}).get("enabled") is True)
         return out
 
     # ----------------------------------------------------------------- writes
@@ -358,6 +384,13 @@ class GitHub:
             self.graphql(READY_MUTATION, [("id", node_id)], "ready for review")
         except CollectorError:
             return {"ok": False}
+        return {"ok": True}
+
+    def resolve_thread(self, node_id):
+        if not isinstance(node_id, str) or not OPAQUE_RE.fullmatch(node_id):
+            raise CollectorError("an unusable review thread id")
+        query = "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}"
+        self.graphql(query, [("id", node_id)], "resolve review thread")
         return {"ok": True}
 
     def merge(self, number, head):
@@ -474,7 +507,7 @@ class Linear:
         return {"id": t["id"]}
 
     def issue(self, key):
-        if not ISSUE_KEY_RE.match(str(key)):
+        if not (ISSUE_KEY_RE.fullmatch(str(key)) or ID_RE.fullmatch(str(key))):
             raise CollectorError("an unusable Linear issue key")
         i = self.gql(ISSUE_QUERY, {"id": key}).get("issue")
         try:
@@ -544,3 +577,93 @@ class Linear:
             return {"ok": False}
         i = u.get("issue") or {}
         return {"ok": True, "updated_at": i.get("updatedAt"), "state_id": (i.get("state") or {}).get("id")}
+
+    def team_connection(self, team_id, field, selection):
+        if not ID_RE.fullmatch(str(team_id)) or field not in ("states", "gitAutomationStates"):
+            raise CollectorError("an unusable Linear team connection")
+        query = ("query($id:String!,$after:String){team(id:$id){" + field +
+                 "(first:100,after:$after){nodes{" + selection + "}pageInfo{hasNextPage endCursor}}}}")
+        out, after, seen = [], None, set()
+        while True:
+            try:
+                block = self.gql(query, {"id": team_id, "after": after})["team"][field]
+                if not isinstance(block["nodes"], list) or not all(isinstance(r, dict) for r in block["nodes"]):
+                    raise CollectorError("Linear team connection: unexpected rows")
+                out += block["nodes"]
+                more, after = block["pageInfo"]["hasNextPage"], block["pageInfo"].get("endCursor")
+            except (KeyError, TypeError):
+                raise CollectorError("Linear team connection: unexpected shape")
+            if more is False:
+                return out
+            if more is not True or not isinstance(after, str) or not OPAQUE_RE.fullmatch(after) or after in seen:
+                raise CollectorError("Linear team connection: incomplete pagination")
+            seen.add(after)
+
+    def completed_state(self, team_id, state_id):
+        # Team.states is effective membership, including valid inherited states.
+        states = self.team_connection(team_id, "states", "id type")
+        return any(s.get("id") == state_id and s.get("type") == "completed" for s in states)
+
+    def automation(self, team_id):
+        return self.team_connection(team_id, "gitAutomationStates", "event targetBranch state{id type}")
+
+    def project_issues(self, project_id):
+        if not ID_RE.fullmatch(str(project_id)):
+            raise CollectorError("an unusable Linear project id")
+        query = ("query($id:String!,$after:String){project(id:$id){id issues(first:100,after:$after,includeArchived:true)"
+                 "{nodes{id identifier title description archivedAt state{type} team{id} project{id}}"
+                 "pageInfo{hasNextPage endCursor}}}}")
+        out, after, seen = [], None, set()
+        while True:
+            p = self.gql(query, {"id": project_id, "after": after}).get("project")
+            try:
+                if p["id"] != project_id:
+                    raise CollectorError("Linear returned another project")
+                block = p["issues"]
+                for i in block["nodes"]:
+                    if not all(isinstance(i[k], str) for k in ("id", "identifier", "title")):
+                        raise CollectorError("Linear project issues: unexpected values")
+                    out.append(i)
+                more, after = block["pageInfo"]["hasNextPage"], block["pageInfo"].get("endCursor")
+            except (KeyError, TypeError):
+                raise CollectorError("Linear project issues: incomplete listing")
+            if more is False:
+                return out
+            if more is not True or not isinstance(after, str) or not OPAQUE_RE.fullmatch(after) or after in seen:
+                raise CollectorError("Linear project issues: incomplete pagination")
+            seen.add(after)
+
+    def create_issue(self, issue_id, team, project, title, body):
+        if not all(ID_RE.fullmatch(str(x)) for x in (issue_id, team, project)):
+            raise CollectorError("an unusable Linear issue creation id")
+        query = "mutation($input:IssueCreateInput!){issueCreate(input:$input){success issue{id identifier}}}"
+        result = self.gql(query, {"input": {"id": issue_id, "teamId": team, "projectId": project,
+                                          "title": title, "description": body}}).get("issueCreate")
+        return {"ok": isinstance(result, dict) and result.get("success") is True}
+
+    def relations(self, issue_id, inverse=False):
+        if not ID_RE.fullmatch(str(issue_id)):
+            raise CollectorError("an unusable Linear relation source")
+        field, target = ("inverseRelations", "issue") if inverse else ("relations", "relatedIssue")
+        query = ("query($id:String!,$after:String){issue(id:$id){" + field + "(first:100,after:$after)"
+                 "{nodes{id type " + target + "{id}}pageInfo{hasNextPage endCursor}}}}")
+        rows, after, seen = [], None, set()
+        while True:
+            try:
+                block = self.gql(query, {"id": issue_id, "after": after})["issue"][field]
+                rows += block["nodes"]
+                more, after = block["pageInfo"]["hasNextPage"], block["pageInfo"].get("endCursor")
+            except (KeyError, TypeError):
+                raise CollectorError("Linear relations: unexpected shape")
+            if more is False:
+                return rows
+            if more is not True or not isinstance(after, str) or not OPAQUE_RE.fullmatch(after) or after in seen:
+                raise CollectorError("Linear relations: incomplete pagination")
+            seen.add(after)
+
+    def create_block(self, relation_id, blocker, blocked):
+        if not all(ID_RE.fullmatch(str(x)) for x in (relation_id, blocker, blocked)):
+            raise CollectorError("an unusable Linear relation id")
+        query = "mutation($input:IssueRelationCreateInput!){issueRelationCreate(input:$input){success}}"
+        d = self.gql(query, {"input": {"id": relation_id, "issueId": blocker, "relatedIssueId": blocked, "type": "blocks"}})
+        return {"ok": (d.get("issueRelationCreate") or {}).get("success") is True}

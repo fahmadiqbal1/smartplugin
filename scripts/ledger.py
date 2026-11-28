@@ -394,8 +394,13 @@ def cmd_add_goal(a, d, data):
 
 
 def cmd_plan_approved(a, d, data):
-    data["plan"] = {"version": a.version, "approved_by": a.approved_by, "approved_date": now()[:10]}
-    data["approvals"] += 1
+    standing = getattr(a, "standing_note", None)
+    data["plan"] = {"version": a.version, "approved_by": a.approved_by, "approved_date": now()[:10],
+                    "kind": "standing" if standing else "human"}
+    if standing:
+        data["plan"]["standing_note"] = need_text(standing, "--standing-note")
+    else:
+        data["approvals"] += 1
     print(f"plan v{a.version} approved by {a.approved_by}")
 
 
@@ -694,10 +699,22 @@ def cmd_linear_integration(a, d, data):
     print(f"Linear auto-close behaviour recorded: {a.autoclose}")
 
 
+def local_review_problems(data, sid, head, bases):
+    """Why no standing passing review covers the slice from one of `bases` (the commits the range may start at) up to
+    the LOCAL `head`, before any pull request has recorded a head. The same chain rules as the recorded head apply
+    (`review_covered`, `failing_reviewers`), so a review of an older head, a failing latest review or a chain that
+    does not start at the base never counts. Reads only what slice-review recorded."""
+    s = data["slices"][sid]
+    views = [dict(s, base=b, head=head) for b in dict.fromkeys(bases) if b]
+    if any(review_covered(v) and not failing_reviewers(v) for v in views):
+        return []
+    return [f"no passing review chain covers the base to head {head}"]
+
+
 def cmd_slice_review(a, d, data):
+    """Record a review of a commit range. A PR is not needed: the review of the final LOCAL head must exist before
+    the head is published; it is validated against the PR head (`slice_problems`) once `slice-pr` records one."""
     s = need_slice(data, a.slice_id)
-    if not s["pr"] or not s["head"]:
-        raise Refused(f"{a.slice_id} needs a PR and head first (run slice-pr)")
     need_sha(a.from_sha, "--from")
     need_sha(a.to_sha, "--to")
     need_text(a.reviewer, "--reviewer")
@@ -1064,6 +1081,7 @@ def build_parser():
     s = base("plan-approved")
     s.add_argument("--version", required=True, type=int)
     s.add_argument("--approved-by", required=True, dest="approved_by")
+    s.add_argument("--standing-note", help="record an existing standing scope; not a new human approval or authority")
     s = base("move")
     s.add_argument("goal")
     s.add_argument("state", choices=STATES)
