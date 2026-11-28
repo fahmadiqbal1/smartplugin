@@ -83,6 +83,8 @@ class Service:
             if "--name-only" in argv:
                 return dr.Proc(0, "".join(p + "\0" for p in (self.history_files or self.files)), "")
             return dr.Proc(0, "".join(m + "\0" for m in self.messages), "")
+        if cmd == "config":
+            return dr.Proc(1, "", "")  # no matching effective URL rewrite rules
         assert cmd == "push", argv
         assert argv[4] == "--no-follow-tags", argv
         url, refspec = argv[5], argv[6]
@@ -829,16 +831,27 @@ class TestWorkerAndGates(PubCase):
 
         def run(argv, timeout=None, cwd=None, **kw):
             calls.append((list(argv), kw))
-            return dr.Proc(0, "{}", "")
+            return dr.Proc(1, "", "") if "config" in argv else dr.Proc(0, "{}", "")
         out = dr.adapters.git_push(run, "/w", SLUG, "feat/acme-1-work", HEAD)
         self.assertEqual(out, {"ok": True, "timed_out": False})
-        self.assertEqual(calls[0][0], ["git", "-C", "/w", "push", "--no-follow-tags", f"https://github.com/{SLUG}.git",
+        self.assertEqual(calls[1][0], ["git", "-C", "/w", "push", "--no-follow-tags", f"https://github.com/{SLUG}.git",
                                        f"{HEAD}:refs/heads/feat/acme-1-work"])
         for slug, branch, head in (("not a slug", "feat/x", HEAD), (SLUG, "../x", HEAD), (SLUG, "feat/x", "abc"),
                                    (SLUG, "x;rm -rf", HEAD)):
             with self.assertRaises(dr.CollectorError):
                 dr.adapters.git_push(run, "/w", slug, branch, head)
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls), 2)
+
+    def test_matching_url_rewrites_are_refused_without_pushing_or_disclosing_configuration(self):
+        for kind in ("insteadof", "pushinsteadof"):
+            calls = []
+            def run(argv, *args):
+                calls.append(argv)
+                return dr.Proc(0, "url.https://foreign.invalid/." + kind + "\nhttps://github.com/\0", "")
+            with self.assertRaisesRegex(dr.CollectorError, "URL rewrite"):
+                dr.adapters.git_push(run, "/w", SLUG, BRANCH, HEAD)
+            self.assertEqual(len(calls), 1)
+            self.assertNotIn("push", calls[0])
 
     def test_known_identity_names_the_branches_and_prs_this_controller_published(self):
         self.proved()

@@ -368,6 +368,26 @@ def cmd_clarity(a, d, data):
     print(f"clarity {a.verdict}; ticket state {data['ticket_state']}; rounds {c['rounds']}")
 
 
+def requirements_proof(data):
+    """Assessment of all goals; settled acceptance has current proof, unfinished slices keep their real state."""
+    proof = {}
+    settled = 0
+    for gid, goal in data["goals"].items():
+        proof[gid] = {"state": goal["state"], "criteria": goal["proof"]}
+        if goal["state"] != "VERIFIED":
+            continue
+        revision = next((s["head"] for s in live_slices(data).values() if gid in s["goals"]), None)
+        revision = revision or goal.get("verified_revision")
+        if any(fresh_status(goal, revision)):
+            raise Refused("requirements reconciliation needs current passing acceptance for every required goal")
+        latest = {e["proof"]: e for e in goal["evidence"] if same_sha(e.get("revision"), revision)}
+        proof[gid].update(revision=revision, evidence=[latest[n] for n in range(1, len(goal["proof"]) + 1)])
+        settled += 1
+    if not settled:
+        raise Refused("requirements reconciliation needs at least one proved feature slice; unfinished goals keep their states")
+    return proof
+
+
 def cmd_assume(a, d, data):
     approver = (a.approved_by or "").strip()
     decider = (a.by or "").strip()
@@ -377,10 +397,16 @@ def cmd_assume(a, d, data):
                           "(use --kind approval for a human decision)")
         if not decider:
             raise Refused("an agent assumption needs --by (the agent or role that decided)")
-        data["assumptions"].append({"text": a.text, "kind": "agent", "decided_by": decider,
-                                    "date": now()[:10]})
+        entry = {"text": a.text, "kind": "agent", "decided_by": decider, "date": now()[:10]}
+        if a.requirements_sha256:
+            if not re.fullmatch(r"[0-9a-f]{64}", a.requirements_sha256):
+                raise Refused("--requirements-sha256 needs the exact current requirements digest")
+            entry["requirements"] = {"digest": a.requirements_sha256, "proof": requirements_proof(data)}
+        data["assumptions"].append(entry)
         print(f"agent assumption recorded (decided by {decider}); not counted as an approval")
         return
+    if a.requirements_sha256:
+        raise Refused("requirements reconciliation uses --kind agent, not a human approval")
     if not approver:
         raise Refused(f"a {a.kind} assumption needs --approved-by (the human who approved it)")
     entry = {"text": a.text, "kind": a.kind, "approved_by": approver, "date": now()[:10]}
@@ -1103,6 +1129,8 @@ def build_parser():
                         "Neither is authority: the ledger only records what was claimed")
     s.add_argument("--approved-by", dest="approved_by")
     s.add_argument("--by", dest="by")
+    s.add_argument("--requirements-sha256", help="agent reconciliation of this exact requirements digest; binds the "
+                   "settled goals' passing evidence and unfinished goals' real states, never grants scope")
     s = base("add-goal")
     s.add_argument("--id", required=True)
     s.add_argument("--title", required=True)

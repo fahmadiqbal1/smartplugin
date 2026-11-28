@@ -256,8 +256,10 @@ def intake_problems(plan, existing):
     if plan["questions"]:
         return ["source clarification needed: " + q for q in plan["questions"]]
     features = plan["features"]
-    if not isinstance(features, list) or not features or len(features) > 999:
+    if not isinstance(features, list) or not features:
         return ["no feature outcomes were identified"]
+    if len(features) > 999:
+        return ["a canonical batch supports at most 999 features; split this source into smaller feature batches"]
     ids, titles, mapped = set(), set(), set()
     for f in features:
         if (not isinstance(f, dict) or set(f) != {"id", "title", "description", "depends", "existing"}

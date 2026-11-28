@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Headless SERIAL delivery runner for the fahmad-pipeline (stages 2 and 3). Python 3.9, standard library only.
+"""Headless SERIAL delivery runner for the fahmad-pipeline (source intake through integrated acceptance). Python 3.9, standard library only.
 
 One live writer per product AND per repository (two products on one repo conflict). Identity is OBSERVED, never taken
 from the profile or the environment, which only say what is expected: the GitHub login and organisations with
@@ -28,18 +28,17 @@ Publication (this build): the controller pushes the exact proved local head to t
 branch with an ordinary push to the explicit approved repository (never the base, the default or another protected or
 foreign branch, never over a remote head that moved), opens ONE draft pull request that carries the non-closing
 reference `Refs <KEY>` (no closing keyword in any title, body or commit message), records the pull request the SERVICE
-reports in the ledger, and marks it ready only when the review and the checks of that very head are in. Merge and the
-Linear ticket write are NOT enabled in this build: a ready pull request is held for the next verified integration slice.
+reports in the ledger, and marks it ready only when the review and the checks of that very head are in. Covered merge and narrow Linear completion use the gated integration path below; without those grants a ready PR waits for the code owner.
 
 The batch scope is frozen in the journal when the batch starts (operations, models, shared data, merge gates): a
 changed profile may narrow it, a widening holds until `resume --scope`. Selection is serial: the current feature is
 finished (all slices, reviews, waits, merge, integrated acceptance, ticket) before another one is started; a waiting,
 ready, paused or blocked current feature stops the run, it is never skipped.
 
-Merge (design of the next slice, NOT enabled here; see delivery_gates.py): covered authority, correct accounts, base and
+Merge (when explicitly granted; see delivery_gates.py): covered authority, correct accounts, base and
 repository, current local proof, successful required checks from the expected apps, a completed review of the final
 head by each required reviewer, resolved conversations, every finding fixed, the mandated human approval, and
-verified server-side strict up-to-date enforcement or a merge queue. Then ONE ordinary merge commit through
+verified classic strict up-to-date enforcement for administrators too, without unverified overlapping rulesets. Then ONE ordinary merge commit through
 `gh api --method PUT repos/{owner}/{repo}/pulls/{n}/merge --input -` carrying the expected head sha. After a read-back
 confirmed merge, inclusion of every merge and fix commit in the base branch and the required post-merge checks are
 verified from the service before the ledger is completed and the Linear ticket is moved with a narrow state change.
@@ -103,6 +102,9 @@ IDENTITY_ACTION = "delivery-identity"  # blocker action: identity or connector c
 TICKET_PREFIX = "deliver:"  # blocker/attempt action per feature: deliver:<ticket>
 DISPATCH = "dispatch"  # journal entry kind
 OUTWARD = "outward"  # journal entry kind: one controller-owned outward write (push, PR, ready, merge, Linear state)
+RECONCILE_REQUIREMENTS = ("Reconcile ALL goals with current requirements. Validate affected acceptance, then record "
+                        "ledger.py assume --kind agent --by <role> --text <assessment> "
+                        "--requirements-sha256 <requirements.digest>. New semantic scope needs owner input.")
 SCOPE = "scope"  # journal entry kind: the batch scope frozen at batch start, key <product>/delivery-scope
 BASE_CAPS = {"git", "github"}  # what the supported path always needs; ticket updates add "linear"
 UNVERIFIED = {}  # capabilities nothing can observe; the Claude account and Linear now have their own observations
@@ -266,10 +268,12 @@ def terminate_group(p, grace=TERM_GRACE):
 
 
 def child_env(extra=None):
-    """The environment of a child: this process's, without the Linear key (no child ever needs it), plus `extra` for
-    that one child. Nothing is exported globally."""
-    env = {k: v for k, v in os.environ.items() if k != adapters.LINEAR_KEY_ENV}
+    """Per-child additions without the Linear key or config-only GIT_CONFIG override. Git config queries must read
+    the same effective configuration as push, which ignores GIT_CONFIG. Nothing is exported globally."""
+    env = dict(os.environ)
     env.update(extra or {})
+    for name in (adapters.LINEAR_KEY_ENV, "GIT_CONFIG"):
+        env.pop(name, None)
     return env
 
 
@@ -879,8 +883,11 @@ def completion_problems(ld):
     findings are resolved, the integrated acceptance passed). This reuses the ledger's own completion check; a
     legacy or damaged record that the check cannot read counts as incomplete."""
     try:
-        if ld.get("ticket_state") == "COMPLETE" and not isinstance(ld.get("completed"), dict):
-            return ["the completion receipt is missing or malformed"]
+        if ld.get("ticket_state") == "COMPLETE":
+            completed = ld.get("completed")
+            if (not isinstance(completed, dict) or not isinstance(completed.get("revision"), str)
+                    or not ledger.SHA_RE.fullmatch(completed["revision"])):
+                return ["the completion receipt is missing or malformed"]
         return ledger.completion_problems(ld)
     except (KeyError, TypeError, ValueError, AttributeError) as e:
         return [f"the ledger record is unreadable ({type(e).__name__})"]
@@ -1217,6 +1224,7 @@ def last_requirements(data, ticket):
 def accepted_requirements(data, ticket):
     rows = [e for e in dispatch_entries(data, "done") if e["intent"].get("ticket") == ticket
             and (e.get("outcome") or {}).get("progress") is True
+            and (e.get("outcome") or {}).get("requirements_accepted", True) is True
             and (e.get("receipt") or {}).get("status") in ("progress", "ready")]
     return max(rows, key=entry_no)["intent"].get("requirements") if rows else None
 
@@ -2566,6 +2574,9 @@ def intake_step(ctx, pdir, info, model, res):
     if unwritten_links:
         def drop_unwritten(p, d):
             for key in unwritten_links:
+                live = d["journal"].get(key)
+                if not live or live.get("state") != "planned" or live.get("kind") != "link" or live.get("milestone") != m:
+                    continue
                 old = d["journal"].pop(key)
                 d.setdefault("journal_dropped", []).append({"key": key, "entry": old, "time": portfolio.now(),
                     "reason": "unwritten native relation replaced by canonical batch dependency ordering"})
@@ -2597,6 +2608,9 @@ def publish_feature(ctx, pdir, data, e, existing, res):
                  portfolio.marker_in_body(i.get("description") or "", "pipeline-id: " + key, False))]
         if len(found) == 1:
             issue = found[0]
+            if any(k != key and row.get("kind") == "issue" and (row.get("remote_id") == issue["identifier"]
+                   or row.get("native_id") == issue["id"]) for k, row in data["journal"].items()):
+                return res.done("HELD", "another feature already maps to this Linear issue; no duplicate attachment")
             if e.get("native_id") and (issue["id"] != e["native_id"] or issue.get("description") != body
                                        or issue["title"] != draft["title"]):
                 return res.done("HELD", "the created feature's identity or content changed; preserved")
@@ -2721,9 +2735,7 @@ def integrate(ctx, f, cl, info, model, res):
             return hold_with(res, ticket, "the completed feature's requirements changed or lack accepted provenance; "
                              "owner review/reopen is required, not automatic re-closing")
         work = dict(cl, kind="workable", slice=None, goals=list(ld["goals"]), requirements_reconcile=True,
-                    why=["Reconcile the changed requirements against ALL feature goals within the existing scope. "
-                         "Re-prove affected acceptance or add a fix slice inside this feature; record the reviewed "
-                         "content digest as an agent assumption. New semantic scope needs owner input."])
+                    why=[RECONCILE_REQUIREMENTS])
         return dispatch(ctx, f, work, info, model, None, res)
     if cl["kind"] == "ready":
         sid = cl["slices"][0]
@@ -2817,9 +2829,11 @@ def integrate(ctx, f, cl, info, model, res):
     if (issue["key"] != ticket or issue["team_id"] != dest["linear_team_id"] or issue["project_id"] != dest["project_id"]
             or issue["state_type"] == "canceled" or not ctx.linear.completed_state(dest["linear_team_id"], target)):
         return hold_with(res, ticket, "the feature identity, current state or effective completed target is invalid")
-    intent = {"op": "linear", "ticket": ticket, "repo": gh.slug, "head": head, "issue": issue["id"], "state": target,
+    intent = {"op": "linear", "ticket": ticket, "repo": gh.slug, "head": ld["completed"]["revision"], "issue": issue["id"], "state": target,
               "completion": completion_id(ld)}
     def close_current():
+        if requirements(ctx, view(ctx.product), f)["digest"] != accepted["digest"]:
+            raise Hold("the feature requirements changed after acceptance; no state update requested")
         fresh = ctx.linear.issue(ticket)
         if gh.tip(info["base"]) != head:
             raise Hold("the integration head advanced after verification; no state update requested")
@@ -2973,6 +2987,10 @@ def dispatch(ctx, f, cl, info, model, owner, res):
              if cl.get("ld") else [])
     ctx.authorized.update(paths)  # the only paths whose bodies the snapshots may hash for this run
     reqs = requirements(ctx, view(ctx.product), f)  # a missing capability holds HERE, before any intent or worker
+    previous = accepted_requirements(view(ctx.product), ticket)
+    if previous and previous["digest"] != reqs["digest"]:
+        cl = dict(cl, requirements_reconcile=True,
+                  why=[RECONCILE_REQUIREMENTS] + [w for w in cl.get("why") or [] if w != RECONCILE_REQUIREMENTS])
     pre, prs = take(ctx, ticket)
     contract = build_contract(ctx, f, cl, info, prs, resume=bool(owner), reqs=reqs)
     argv, prompt = worker_command(ctx, contract, model)
@@ -3048,7 +3066,19 @@ def dispatch(ctx, f, cl, info, model, owner, res):
                 failed = "worker-failed"
             else:
                 verified = classify(ctx, f, post, lambda t: post_prs)["kind"] == "ready"
-                if moved or (verified and not cl.get("requirements_reconcile")):
+                reconciled = False
+                if cl.get("requirements_reconcile"):
+                    current = ledger_data(ctx, ticket)
+                    try:
+                        proof = ledger.requirements_proof(current)
+                        reconciled = any(a.get("requirements") == {"digest": reqs["digest"], "proof": proof}
+                                         for a in current["assumptions"] if a.get("kind") == "agent")
+                    except ledger.Refused:
+                        pass
+                # Partial repair is progress, but cannot certify the changed requirements without its proof binding.
+                outcome["requirements_accepted"] = reconciled if cl.get("requirements_reconcile") else True
+                progressed = moved or reconciled or (verified and not cl.get("requirements_reconcile"))
+                if progressed:
                     passed = True
                 else:
                     failed = "ready-claim-unverified" if claim == "ready" else "no-change"

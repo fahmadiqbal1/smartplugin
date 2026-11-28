@@ -1038,8 +1038,9 @@ class TestDispatchAndValidation(RunCase):
         self.assertNotIn("pr_ready", json.dumps(self.record().get("tickets") or {}))
 
     def test_worker_controls_are_per_child_and_the_linear_key_never_reaches_a_child(self):
-        with mock.patch.dict(os.environ, {"LINEAR_API_KEY": LINEAR_KEY, "KEEP": "1"}):
+        with mock.patch.dict(os.environ, {"LINEAR_API_KEY": LINEAR_KEY, "KEEP": "1", "GIT_CONFIG": "/synthetic/empty"}):
             env, plain = dr.child_env(dr.WORKER_ENV), dr.child_env()
+            overrides = dr.child_env({"GIT_CONFIG": "/synthetic/other", "LINEAR_API_KEY": LINEAR_KEY})
             proc = mock.Mock(pid=4242, returncode=0)
             proc.communicate.return_value = ("o", "")
             with mock.patch.object(dr.subprocess, "Popen", return_value=proc) as popen, \
@@ -1050,6 +1051,9 @@ class TestDispatchAndValidation(RunCase):
         self.assertNotIn("LINEAR_API_KEY", env)
         self.assertNotIn("LINEAR_API_KEY", plain)
         self.assertNotIn("LINEAR_API_KEY", popen.call_args[1]["env"])
+        for child in (env, plain, overrides, popen.call_args[1]["env"]):
+            self.assertNotIn("GIT_CONFIG", child)
+            self.assertNotIn("LINEAR_API_KEY", child)
         self.assertEqual(popen.call_args[1]["env"]["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"], "1")
         self.assertNotIn("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", os.environ)
 

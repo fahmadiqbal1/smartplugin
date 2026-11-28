@@ -157,6 +157,114 @@ class TestIntegration(IntegrationCase):
         self.assertEqual(self.svc.ops("merge"), [])
         self.assertIn("denied exports", self.contract(self.runs[-1][0])["requirements"]["description"])
 
+    def test_unrelated_ledger_progress_does_not_reconcile_changed_acceptance(self):
+        self.ready()
+        self.tickets["ACME-1"]["description"] += " Support denied exports."
+        def worker():
+            self.lg("next", pub.PROFILE, "ACME-1", "--action", "continue later")
+            return self.ok()
+        self.responses = [worker, self.ok()]
+        self.go(once=True)
+        self.go(once=True)
+        self.assertEqual(self.svc.ops("merge"), [])
+        self.assertFalse(self.dispatches()[-1]["outcome"]["requirements_accepted"])
+
+    def test_explicit_digest_and_acceptance_binding_allows_reconciled_requirements(self):
+        self.ready()
+        self.tickets["ACME-1"]["description"] += " Clarification: the documented invalid case includes denied exports."
+        def worker():
+            req = self.contract(self.runs[-1][0])["requirements"]
+            self.lg("assume", pub.PROFILE, "ACME-1", "--kind", "agent", "--by", "goal-planner", "--text",
+                    "Reviewed clarification against G1 invalid-input acceptance and its passing evidence",
+                    "--requirements-sha256", req["digest"])
+            return self.ok()
+        self.responses = [worker]
+        self.go(once=True)
+        self.assertTrue(self.dispatches()[-1]["outcome"]["progress"])
+        self.go(once=True)
+        self.assertEqual(len(self.svc.ops("merge")), 1)
+
+    def test_partial_reconciliation_cannot_escape_binding_on_the_next_work_dispatch(self):
+        self.ready()
+        self.tickets["ACME-1"]["description"] += " Clarified denied export acceptance."
+        def partial():
+            for state in ("BLOCKED", "READY", "IN_PROGRESS"):
+                self.lg("move", pub.PROFILE, "ACME-1", "G1", state, "--reason", "reconcile clarified acceptance")
+            return self.ok()
+        def finish_proof():
+            self.lg("move", pub.PROFILE, "ACME-1", "G1", "VERIFYING")
+            self.lg("evidence", pub.PROFILE, "ACME-1", "G1", "--proof", "1", "--file", str(self.evidence),
+                    "--result", "pass", "--revision", pub.HEAD, "--command", "pytest clarified case")
+            self.lg("move", pub.PROFILE, "ACME-1", "G1", "VERIFIED", "--revision", pub.HEAD)
+            return self.ok()
+        self.responses = [partial, finish_proof]
+        self.go(once=True)
+        self.go(once=True)
+        self.assertTrue(self.dispatches()[-1]["outcome"]["progress"])
+        self.assertFalse(self.dispatches()[-1]["outcome"]["requirements_accepted"])
+        self.assertEqual(self.svc.ops("merge"), [])
+
+    def test_changed_requirements_can_merge_first_slice_while_later_slice_remains_pending(self):
+        self.ready()
+        self.lg("add-goal", pub.PROFILE, "ACME-1", "--id", "G2", "--title", "Second part", "--risk", "Low",
+                "--owner", "implementation-engineer", "--problem", "p", "--result", "r", "--why", "w",
+                "--proof", "later proof requires first merge", "--files", "src/b.py")
+        self.lg("add-slice", pub.PROFILE, "ACME-1", "--id", "P2", "--title", "Later slice", "--goals", "G2")
+        self.tickets["ACME-1"]["comments"].append("Clarification: export happens after import.")
+        def reconcile():
+            req = self.contract(self.runs[-1][0])["requirements"]
+            self.lg("assume", pub.PROFILE, "ACME-1", "--kind", "agent", "--by", "goal-planner", "--text",
+                    "G1 import is proved, G2 later export acceptance remains planned in this feature",
+                    "--requirements-sha256", req["digest"])
+            return self.ok()
+        self.responses = [reconcile]
+        self.go(once=True)
+        self.go(once=True)
+        self.assertEqual(len(self.svc.ops("merge")), 1)
+        self.assertEqual(self.ledger()["goals"]["G2"]["state"], "READY")  # remains unstarted
+        self.assertEqual(self.state_writes, 0)
+
+    def test_completed_receipt_without_revision_is_refused(self):
+        self.ready()
+        for _ in range(3):
+            self.go(once=True)
+        ld = self.ledger()
+        ld["completed"] = {}
+        self.assertIn("malformed", dr.completion_problems(ld)[0])
+
+    def test_retry_after_integration_tip_advances_matches_the_recorded_completion(self):
+        self.ready()
+        self.go(once=True)
+        self.go(once=True)
+        self.done_type = "started"
+        self.assertEqual(self.go(once=True).status, "HELD")
+        self.assertEqual(self.ledger()["ticket_state"], "COMPLETE")
+        self.done_type = "completed"
+        advanced = "b" * 40
+        self.svc.set_checks(advanced)
+        with mock.patch.object(dr.adapters.GitHub, "tip", return_value=advanced):
+            self.go(once=True)
+            self.go(once=True)
+        self.assertEqual(self.state_writes, 1)
+        receipts = dr.completion_receipts(self.record(), "ACME-1", self.ledger(), "done")
+        self.assertEqual(len(receipts), 1)
+        self.assertEqual(receipts[0]["intent"]["head"], MERGE)
+
+    def test_last_moment_requirement_edit_prevents_linear_completion(self):
+        self.ready()
+        self.go(once=True)
+        self.go(once=True)
+        original = dr.requirements
+        reads = []
+        def requirements(*args):
+            reads.append(1)
+            if len(reads) == 2:
+                self.tickets["ACME-1"]["description"] += " New acceptance after verification."
+            return original(*args)
+        with mock.patch.object(dr, "requirements", requirements):
+            self.assertEqual(self.go(once=True).status, "HELD")
+        self.assertEqual(self.state_writes, 0)
+
     def test_state_only_version_change_does_not_invalidate_proved_requirements(self):
         self.ready()
         self.tickets["ACME-1"]["drift"] = {0: {"updatedAt": "2026-11-28T20:00:00Z"}}

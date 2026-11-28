@@ -1106,6 +1106,29 @@ class TestAuthorityAndInterventions(LedgerCase):
 
 
 class TestNativeReviewCorrections(DeliveryCase):
+    def test_requirements_assumption_binds_digest_and_current_passing_evidence(self):
+        self.prepared()
+        digest = "a" * 64
+        self.ok("assume", REPO, T, "--kind", "agent", "--by", "reviewer", "--text", "G1 covers clarified case",
+                "--requirements-sha256", digest)
+        binding = self.data()["assumptions"][-1]["requirements"]
+        self.assertEqual(binding["digest"], digest)
+        self.assertEqual(binding["proof"]["G1"]["revision"], REV_A)
+        self.evidence("G1", 1, result="fail")
+        self.refused("assume", REPO, T, "--kind", "agent", "--by", "reviewer", "--text", "not proved",
+                     "--requirements-sha256", digest, contains="current passing acceptance")
+
+    def test_requirements_assessment_preserves_pending_goals_and_uses_only_accepted_revision_evidence(self):
+        self.prepared()
+        self.add_goal("G2", proofs=("later slice after first merge",))
+        self.evidence("G1", 1, result="fail", rev=REV_B)
+        self.ok("assume", REPO, T, "--kind", "agent", "--by", "reviewer", "--text", "G1 proved; G2 planned later",
+                "--requirements-sha256", "b" * 64)
+        binding = self.data()["assumptions"][-1]["requirements"]["proof"]
+        self.assertEqual(binding["G2"]["state"], "READY")  # still unstarted; no invented proof
+        self.assertNotIn("evidence", binding["G2"])
+        self.assertTrue(all(e["revision"] == REV_A and e["result"] == "pass" for e in binding["G1"]["evidence"]))
+
     def prepared(self, head=REV_A):
         self.init()
         self.add_goal(proofs=("p1",))
@@ -1206,6 +1229,7 @@ class TestNativeReviewCorrections(DeliveryCase):
     def test_concurrent_complete_cannot_overwrite_a_new_finding(self):
         import importlib.util
         import threading
+        import contextlib
         from unittest import mock
         self.prepared()
         self.review(BASE, REV_A)
@@ -1215,10 +1239,19 @@ class TestNativeReviewCorrections(DeliveryCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         entered, release, complete_done = threading.Event(), threading.Event(), threading.Event()
+        attempting = threading.Event()
+        original_lock = module.writer_lock
+        @contextlib.contextmanager
+        def observed_lock(*args):
+            if threading.current_thread().name == "completion":
+                attempting.set()
+            with original_lock(*args):
+                yield
+        module.writer_lock = observed_lock
         original = module.WRITERS["finding"]
         def finding(*args):
             entered.set()
-            release.wait(3)
+            self.assertTrue(release.wait(10), "finding writer was not explicitly released")
             return original(*args)
         module.WRITERS["finding"] = finding
         results = {}
@@ -1232,12 +1265,13 @@ class TestNativeReviewCorrections(DeliveryCase):
                 complete_done.set()
         with mock.patch.dict(os.environ, {"FAHMAD_PIPELINE_STATE": str(self.state)}):
             first = threading.Thread(target=run_finding)
-            second = threading.Thread(target=complete)
+            second = threading.Thread(target=complete, name="completion")
             first.start()
             try:
                 self.assertTrue(entered.wait(2))
                 second.start()
-                self.assertFalse(complete_done.wait(1))
+                self.assertTrue(attempting.wait(2))
+                self.assertFalse(complete_done.wait(0.1))
             finally:
                 release.set()
                 first.join(5)

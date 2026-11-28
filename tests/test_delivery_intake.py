@@ -63,9 +63,12 @@ class TestIntake(IntakeCase):
         self.issues = [{"id": "foreign", "identifier": "OTHER-9", "title": "FOREIGN-CONTENT",
                         "description": "FOREIGN-CONTENT", "archivedAt": None, "state": {"type": "started"},
                         "team": {"id": "team-other"}, "project": {"id": "proj-1"}}]
+        self.issues.append(dict(self.issues[0], id="foreign-project", identifier="ACME-99", title="OTHER-PROJECT",
+                                description="OTHER-PROJECT", team={"id": "team-1"}, project={"id": "proj-other"}))
         self.responses = [self.ok(self.plan)]
         self.go(once=True)
         self.assertNotIn("FOREIGN-CONTENT", self.prompt(self.runs[-1][0]))
+        self.assertNotIn("OTHER-PROJECT", self.prompt(self.runs[-1][0]))
         query = dr.adapters.Linear.project_issues
         # Exercise the actual adapter; the fixture deliberately returns a foreign row despite the server filter.
         with mock.patch.object(dr.adapters.Linear, "gql", return_value={"project": {"id": "proj-1", "issues": {
@@ -115,6 +118,35 @@ class TestIntake(IntakeCase):
         plan = copy.deepcopy(self.plan)
         plan["features"][0]["id"] = "T1000"
         self.assertTrue(dr.gates.intake_problems(plan, set()))
+        plan["features"] = self.plan["features"] * 500
+        self.assertIn("at most 999", dr.gates.intake_problems(plan, set())[0])
+
+    def test_identifier_and_marker_cannot_attach_one_issue_to_two_features(self):
+        self.issues = [{"id": "known", "identifier": "ACME-9", "title": "Existing feature", "description":
+                        "Owner content\n\npipeline-id: " + base.P + "/M2/T2\n", "archivedAt": None,
+                        "state": {"type": "started"}, "team": {"id": "team-1"}, "project": {"id": "proj-1"}}]
+        self.plan["features"][0]["existing"] = "ACME-9"
+        self.shape()
+        self.go(once=True)
+        self.assertEqual(self.go(once=True).status, "HELD")
+        self.assertNotEqual(self.record()["journal"][base.P + "/M2/T2"]["state"], "done")
+
+    def test_legacy_link_started_after_snapshot_is_not_removed(self):
+        self.shape()
+        key = base.P + "/M2/T2/blocked-by/T1"
+        def seed(p, d):
+            d["journal"][key] = dr.portfolio.new_entry(key, "link", "M2", "T2")
+        dr.update(base.P, seed)
+        original = dr.update
+        def concurrent(product, fn):
+            if fn.__name__ == "drop_unwritten":
+                def begin(p, d):
+                    dr.portfolio.move(d["journal"][key], "pending", "manual write started concurrently")
+                original(product, begin)
+            return original(product, fn)
+        with mock.patch.object(dr, "update", concurrent):
+            self.go(once=True)
+        self.assertEqual(self.record()["journal"][key]["state"], "pending")
 
     def test_snapshot_becomes_two_feature_tickets_with_safe_canonical_dependencies_without_human_signoffs(self):
         self.shape()
