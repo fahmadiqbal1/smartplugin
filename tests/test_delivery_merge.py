@@ -36,6 +36,8 @@ class MergeService(pub.Service):
         if method == "GET" and route.endswith("/reviews"):
             return ok([{"id": 7, "user": {"login": "review-bot", "type": "Bot"}, "state": self.review_state,
                         "commit_id": pub.HEAD, "body": "", "submitted_at": "2026-11-28T00:00:00Z"}])
+        if method == "GET" and route.startswith("/issues/") and route.endswith("/comments"):
+            return ok([])
         if method == "GET" and route.startswith("/compare/"):
             return ok({"status": "ahead", "merge_base_commit": {"sha": pub.BASE_SHA}})
         if method == "PUT" and route.endswith("/merge"):
@@ -79,6 +81,9 @@ class IntegrationCase(pub.PubCase):
         q = d["query"]
         if "gitAutomationStates(" in q or "states(" in q:
             field = "gitAutomationStates" if "gitAutomationStates(" in q else "states"
+            if field == "gitAutomationStates":
+                # Vendor SDL: targetBranch is an object, not a scalar. This rejects the original invalid wire query.
+                self.assertRegex(q, r"targetBranch\s*\{\s*branchPattern\s+isRegex\s*\}")
             rows = self.automations if field == "gitAutomationStates" else [{"id": "done", "type": self.done_type}]
             return 200, json.dumps({"data": {"team": {field: {"nodes": rows,
                                     "pageInfo": {"hasNextPage": False, "endCursor": None}}}}})
@@ -92,22 +97,101 @@ class IntegrationCase(pub.PubCase):
                 "team": {"id": "team-1"}, "project": {"id": "proj-1"}}}})
         return super().fake_linear(url, headers, body, timeout)
 
-    def ready(self):
+    def ready(self, mark_ready=True):
         self.proved()
         self.publish_draft()
         self.review()
         self.svc.set_checks(pub.HEAD)
-        self.go(once=True)
+        if mark_ready:
+            self.go(once=True)
         self.svc.set_checks(MERGE)
         self.scope()
         # Scope was intentionally changed by this fixture's owner, so re-freeze it explicitly.
         self.quiet(dr.main, "resume", "--product", pub.P, "--by", "owner", "--note", "enable integration", "--scope")
+        ctx = self.ctx()
+        ctx.linear_ok = True
+        req = dr.requirements(ctx, self.record(), {"ticket": "ACME-1"})
+        def accepted(p, d):
+            key = pub.P + "/M1/T1/dispatch/1"
+            e = dr.portfolio.new_entry(key, dr.DISPATCH, "M1", "T1")
+            e.update(intent={"ticket": "ACME-1", "requirements": {k: req[k] for k in ("source", "version", "digest")}},
+                     outcome={"progress": True}, receipt={"status": "ready"})
+            dr.portfolio.move(e, "done", "fixture: feature proof accepted against the native requirements")
+            d["journal"][key] = e
+        dr.update(pub.P, accepted)
 
 
 class TestIntegration(IntegrationCase):
-    def test_skipped_draft_bot_check_does_not_deadlock_ready_but_never_allows_merge(self):
+    def test_optional_queued_check_does_not_block_the_configured_ci_set(self):
+        self.ready()
+        self.svc.checks[pub.HEAD].append({"id": 100, "name": "optional", "app": {"slug": "other-app"},
+                                        "status": "queued", "conclusion": None, "head_sha": pub.HEAD})
+        self.assertEqual(self.go(once=True).status, "DISPATCHED")
+        self.assertEqual(len(self.svc.ops("merge")), 1)
+        self.assertEqual(self.runs, [])
+
+    def test_owner_redraft_is_preserved(self):
         self.ready()
         self.svc.prs[21]["draft"] = True
+        before = len(self.svc.ops("ready"))
+        self.assertEqual(self.go(once=True).status, "HELD")
+        self.assertEqual(len(self.svc.ops("ready")), before)
+
+    def test_code_rabbit_overflow_comments_reach_same_feature_triage_in_full(self):
+        self.ready()
+        body = "<!-- coderabbit-collapsed-overflow:v1:head:0 -->\nMinor finding " + "x" * 5000
+        comments = [{"id": 91, "login": "review-bot", "body": body}]
+        self.responses = [self.ok()]
+        with mock.patch.object(dr.adapters.GitHub, "issue_comments", return_value=comments):
+            self.go(once=True)
+        self.assertEqual(self.contract(self.runs[-1][0])["review_feedback"][0]["body"], body)
+        self.assertEqual(self.ledger()["findings"]["F1"]["status"], "open")
+        self.assertEqual(self.state_writes, 0)
+
+    def test_changed_acceptance_is_reconciled_before_merge_and_failed_reconciliation_is_not_accepted(self):
+        self.ready()
+        self.tickets["ACME-1"]["description"] += " Also support denied exports."
+        for _ in range(2):
+            self.responses = [self.ok()]  # no evidence/plan change is not accepted as successful reconciliation
+            self.go(once=True)
+        self.assertEqual(self.svc.ops("merge"), [])
+        self.assertIn("denied exports", self.contract(self.runs[-1][0])["requirements"]["description"])
+
+    def test_state_only_version_change_does_not_invalidate_proved_requirements(self):
+        self.ready()
+        self.tickets["ACME-1"]["drift"] = {0: {"updatedAt": "2026-11-28T20:00:00Z"}}
+        self.assertEqual(self.go(once=True).status, "DISPATCHED")
+        self.assertEqual(len(self.svc.ops("merge")), 1)
+
+    def test_reopened_linear_issue_does_not_release_dependents_or_get_closed_again(self):
+        self.ready()
+        for _ in range(3):
+            self.go(once=True)
+        self.assertEqual(self.record()["tickets"][pub.P + "/M1/T1"]["status"], "merged")
+        self.ticket_state = "started"
+        self.assertEqual(self.go(once=True).status, "HELD")
+        self.assertEqual(self.state_writes, 1)
+
+    def test_old_done_receipt_does_not_satisfy_a_new_canonical_completion(self):
+        self.ready()
+        for _ in range(3):
+            self.go(once=True)
+        self.lg("reopen", pub.PROFILE, "ACME-1", "--reason", "owner re-evaluated this feature", "--approved-by", "owner")
+        self.lg("complete", pub.PROFILE, "ACME-1")
+        self.ticket_state = "started"
+        self.assertEqual(self.go(once=True).status, "DISPATCHED")
+        self.assertEqual(self.state_writes, 2)
+
+    def test_native_automation_default_and_exact_override_use_the_vendor_object_shape(self):
+        self.ready()
+        self.automations = [{"event": "review", "targetBranch": None, "state": {"id": "done", "type": "completed"}}]
+        self.assertEqual(self.go(once=True).status, "HELD")
+        self.automations.append({"event": "review", "targetBranch": {"branchPattern": "dev", "isRegex": False},
+                                 "state": None})
+        self.assertEqual(self.go(once=True).status, "DISPATCHED")
+
+    def test_skipped_draft_bot_check_does_not_deadlock_ready_but_never_allows_merge(self):
+        self.ready(mark_ready=False)
         p = self.root / "repos" / (pub.PROFILE + ".md")
         p.write_text(p.read_text().replace("Required hosted checks: ci@github-actions",
                                          "Required hosted checks: ci@github-actions, CodeRabbit@coderabbitai"))

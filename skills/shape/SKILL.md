@@ -11,7 +11,7 @@ The lead approves in plain language; you coordinate. `product-shaper` drafts the
 
 ## Authorized unattended intake
 
-For an owner-approved source snapshot and feature milestone, use `delivery_run.py run ... --source <private snapshot>` with the profile's explicit `Feature intake` scope (README). That controller reuses the brief, batch, clarity and publication journal, records standing provenance honestly, reconciles existing feature tickets, and publishes one ticket per feature with dependency links. It does not ask for each routine brief/batch approval within that scope. Real missing decisions, inaccessible project contents, changed scope and conflicting existing content hold. The manual steps below remain the default. Technical enablers, investigations and review findings belong inside a feature, not new maintenance tickets.
+For an owner-approved source snapshot and feature milestone, use `delivery_run.py run ... --source <private snapshot>` with the profile's explicit `Feature intake` scope (README). That controller reuses the brief, batch, clarity and publication journal, records standing provenance honestly, reconciles existing feature tickets, and publishes one ticket per feature with canonical dependency ordering. It does not ask for each routine brief/batch approval within that scope. Real missing decisions, inaccessible project contents, changed scope and conflicting existing content hold. The manual steps below remain the default. Technical enablers, investigations and review findings belong inside a feature, not new maintenance tickets.
 
 ## Preflight (stop at the first failure)
 1. Role models come from the agent files (the role config); `/shape` runs on the orchestrator's declared model. If your own system prompt names another model, tell the lead once; your own ID and each agent's first report line are self-reports, not verification (`work`, Preflight 1), so they are noted, not a stop.
@@ -113,6 +113,6 @@ Legacy investigation tickets remain readable. New investigations are goals insid
 - Every step ends with a plain-language checkpoint and a `Next: ...` line.
 
 ## If a tool is unavailable
-- Linear not connected: Steps 1 to 4 need no Linear tool and run on. Step 5 reads Linear (the project lookup), so stop there and say so; nothing is written anywhere in Linear before Step 7.
+- Linear not connected: source-pack intake needs a current verified issue listing before drafting so existing features can be reconciled; without that listing, stop until Linear is available. Other purely local brief work can continue. Step 5 reads Linear (the project lookup), so stop there and say so; nothing is written anywhere in Linear before Step 7.
 - GitHub CLI not logged in: stop before any repository lookup or creation and give the login command.
 - An agent reporting a model other than its role config: tell the lead; continue unless the lead decides otherwise.

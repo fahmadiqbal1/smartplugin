@@ -1366,6 +1366,13 @@ def cmd_publish_plan(a, pdir, data):
             added = True
         order.append(ek)
     for d in plain:
+        if getattr(a, "local_dependencies", False):
+            # Autonomous ordering uses this canonical batch. Linear's relation mutation can replace
+            # concurrent human relations and offers no conditional-create primitive, so do not call it.
+            own = j[f"{a.product}/{m}/{d['id']}"]
+            own["depends"] = list(dict.fromkeys(own["depends"] +
+                [f"{a.product}/{m}/{x}" for x in d.get("depends") or [] if x in plain_ids]))
+            continue
         for x in d.get("depends") or []:
             if x in plain_ids or ISSUE_RE.fullmatch(x):
                 ek = f"{a.product}/{m}/{d['id']}/blocked-by/{x}"

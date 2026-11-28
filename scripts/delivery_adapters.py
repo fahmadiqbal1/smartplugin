@@ -28,6 +28,9 @@ import urllib.request
 
 class CollectorError(Exception):
     """A fact could not be read, or a capability is missing: the run holds with this concrete reason."""
+    def __init__(self, message, code="collector-error"):
+        super().__init__(message)
+        self.code = code
 
 
 SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9._-]{1,100}$")
@@ -252,6 +255,14 @@ class GitHub:
                         "commit": r["commit_id"], "body": text(r.get("body"), None), "time": r.get("submitted_at")})
         return out
 
+    def issue_comments(self, number):
+        out = []
+        for row in self.pages(f"repos/{self.slug}/issues/{need_pos(number)}/comments", "PR conversation comments"):
+            if not isinstance(row, dict) or not is_int(row.get("id")) or not isinstance(row.get("user"), dict):
+                raise CollectorError("PR conversation comments: unexpected shape")
+            out.append({"id": row["id"], "login": row["user"].get("login"), "body": text(row.get("body"), None)})
+        return out
+
     def threads(self, number):
         """Review conversation threads of a PR: [{'resolved', 'outdated'}]."""
         out, after = [], None
@@ -421,7 +432,7 @@ def git_push(run, worktree, slug, branch, head):
     reads the remote branch back."""
     if not isinstance(slug, str) or not SLUG_RE.match(slug):
         raise CollectorError("the destination is not an owner/repository on GitHub")
-    p = run(["git", "-C", str(worktree), "push", f"https://github.com/{slug}.git",
+    p = run(["git", "-C", str(worktree), "push", "--no-follow-tags", f"https://github.com/{slug}.git",
              f"{need_sha(head)}:refs/heads/{need_branch(branch)}"], 300, None)
     timed_out = bool(getattr(p, "timed_out", False))
     return {"ok": p.returncode == 0 and not timed_out, "timed_out": timed_out}
@@ -487,9 +498,9 @@ class Linear:
         except (ValueError, TypeError):
             raise CollectorError(f"Linear returned unreadable output (HTTP {status})")
         if isinstance(doc, dict) and doc.get("errors"):  # an `errors` array is a failure even with HTTP 200
-            raise CollectorError("Linear returned an errors array")
+            raise CollectorError("Linear returned an errors array", "graphql-errors" if status == 200 else f"http-{status}")
         if status != 200 or not isinstance(doc, dict) or not isinstance(doc.get("data"), dict):
-            raise CollectorError(f"Linear answered HTTP {status} without usable data")
+            raise CollectorError(f"Linear answered HTTP {status} without usable data", f"http-{status}")
         return doc["data"]
 
     def viewer(self):
@@ -605,17 +616,18 @@ class Linear:
         return any(s.get("id") == state_id and s.get("type") == "completed" for s in states)
 
     def automation(self, team_id):
-        return self.team_connection(team_id, "gitAutomationStates", "event targetBranch state{id type}")
+        return self.team_connection(team_id, "gitAutomationStates", "event targetBranch{branchPattern isRegex} state{id type}")
 
-    def project_issues(self, project_id):
-        if not ID_RE.fullmatch(str(project_id)):
+    def project_issues(self, project_id, team_id):
+        if not all(ID_RE.fullmatch(str(x)) for x in (project_id, team_id)):
             raise CollectorError("an unusable Linear project id")
-        query = ("query($id:String!,$after:String){project(id:$id){id issues(first:100,after:$after,includeArchived:true)"
+        query = ("query($id:String!,$team:String!,$after:String){project(id:$id){id issues(first:100,after:$after,"
+                 "includeArchived:true,filter:{team:{id:{eq:$team}}})"
                  "{nodes{id identifier title description archivedAt state{type} team{id} project{id}}"
                  "pageInfo{hasNextPage endCursor}}}}")
         out, after, seen = [], None, set()
         while True:
-            p = self.gql(query, {"id": project_id, "after": after}).get("project")
+            p = self.gql(query, {"id": project_id, "team": team_id, "after": after}).get("project")
             try:
                 if p["id"] != project_id:
                     raise CollectorError("Linear returned another project")
@@ -623,6 +635,8 @@ class Linear:
                 for i in block["nodes"]:
                     if not all(isinstance(i[k], str) for k in ("id", "identifier", "title")):
                         raise CollectorError("Linear project issues: unexpected values")
+                    if not all(isinstance((i.get(k) or {}).get("id"), str) for k in ("team", "project")):
+                        raise CollectorError("Linear project issues: missing destination identity")
                     out.append(i)
                 more, after = block["pageInfo"]["hasNextPage"], block["pageInfo"].get("endCursor")
             except (KeyError, TypeError):
@@ -640,30 +654,3 @@ class Linear:
         result = self.gql(query, {"input": {"id": issue_id, "teamId": team, "projectId": project,
                                           "title": title, "description": body}}).get("issueCreate")
         return {"ok": isinstance(result, dict) and result.get("success") is True}
-
-    def relations(self, issue_id, inverse=False):
-        if not ID_RE.fullmatch(str(issue_id)):
-            raise CollectorError("an unusable Linear relation source")
-        field, target = ("inverseRelations", "issue") if inverse else ("relations", "relatedIssue")
-        query = ("query($id:String!,$after:String){issue(id:$id){" + field + "(first:100,after:$after)"
-                 "{nodes{id type " + target + "{id}}pageInfo{hasNextPage endCursor}}}}")
-        rows, after, seen = [], None, set()
-        while True:
-            try:
-                block = self.gql(query, {"id": issue_id, "after": after})["issue"][field]
-                rows += block["nodes"]
-                more, after = block["pageInfo"]["hasNextPage"], block["pageInfo"].get("endCursor")
-            except (KeyError, TypeError):
-                raise CollectorError("Linear relations: unexpected shape")
-            if more is False:
-                return rows
-            if more is not True or not isinstance(after, str) or not OPAQUE_RE.fullmatch(after) or after in seen:
-                raise CollectorError("Linear relations: incomplete pagination")
-            seen.add(after)
-
-    def create_block(self, relation_id, blocker, blocked):
-        if not all(ID_RE.fullmatch(str(x)) for x in (relation_id, blocker, blocked)):
-            raise CollectorError("an unusable Linear relation id")
-        query = "mutation($input:IssueRelationCreateInput!){issueRelationCreate(input:$input){success}}"
-        d = self.gql(query, {"input": {"id": relation_id, "issueId": blocker, "relatedIssueId": blocked, "type": "blocks"}})
-        return {"ok": (d.get("issueRelationCreate") or {}).get("success") is True}

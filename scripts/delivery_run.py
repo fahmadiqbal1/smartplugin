@@ -826,8 +826,9 @@ def update(product, fn):
     with portfolio.file_lock(portfolio.lock_path(product), f"product {product}"):
         data = portfolio.load(pdir)
         value = fn(pdir, data)
-        portfolio.audit(data, "delivery-run", {"step": getattr(fn, "__name__", "update")})
-        portfolio.save(pdir, data)
+        if value is not portfolio.NOOP:
+            portfolio.audit(data, "delivery-run", {"step": getattr(fn, "__name__", "update")})
+            portfolio.save(pdir, data)
     return value
 
 
@@ -878,6 +879,8 @@ def completion_problems(ld):
     findings are resolved, the integrated acceptance passed). This reuses the ledger's own completion check; a
     legacy or damaged record that the check cannot read counts as incomplete."""
     try:
+        if ld.get("ticket_state") == "COMPLETE" and not isinstance(ld.get("completed"), dict):
+            return ["the completion receipt is missing or malformed"]
         return ledger.completion_problems(ld)
     except (KeyError, TypeError, ValueError, AttributeError) as e:
         return [f"the ledger record is unreadable ({type(e).__name__})"]
@@ -1211,6 +1214,13 @@ def last_requirements(data, ticket):
     return max(rows, key=lambda r: r[0])[1] if rows else None
 
 
+def accepted_requirements(data, ticket):
+    rows = [e for e in dispatch_entries(data, "done") if e["intent"].get("ticket") == ticket
+            and (e.get("outcome") or {}).get("progress") is True
+            and (e.get("receipt") or {}).get("status") in ("progress", "ready")]
+    return max(rows, key=entry_no)["intent"].get("requirements") if rows else None
+
+
 def requirements(ctx, data, f):
     """The feature's requirements for the worker, which runs WITHOUT MCP and so cannot read Linear itself: the ticket's
     CURRENT title, description (with its acceptance) and every comment, read through the Linear adapter with the
@@ -1232,7 +1242,7 @@ def requirements(ctx, data, f):
     body = {"source": "linear-current", "version": r["updated_at"], "title": r["title"],
             "description": r["description"], "comments": [{"at": c["created_at"], "body": c["body"]}
                                                           for c in r["comments"]]}
-    body["digest"] = canonical_digest(body)
+    body["digest"] = canonical_digest({k: body[k] for k in ("title", "description", "comments")})
     last = last_requirements(data, ticket)
     body["changed_since_last_dispatch"] = None if last is None else last.get("digest") != body["digest"]
     return body
@@ -1971,7 +1981,7 @@ def pr_text(ticket, sid, s, ld):
 
 
 def git_range(ctx, base, head):
-    """(changed paths, commit messages, merge base) of what a push of `head` would publish over the base branch: fixed read-only
+    """(changed paths, commit messages, merge base, historical paths) of what a push of `head` would publish: fixed read-only
     git argument lists. The merge base is taken from the local tracking ref of the base branch, only to measure the
     range (it never selects a destination)."""
     adapters.need_branch(base)
@@ -1987,7 +1997,9 @@ def git_range(ctx, base, head):
         raise CollectorError("git merge-base returned an unreadable commit")
     files = [x for x in git("diff", "--name-only", "--no-renames", "-z", mb, head, "--").split("\0") if x]
     messages = [m for m in git("log", "--format=%B%x00", f"{mb}..{head}", "--").split("\0") if m.strip()]
-    return files, messages, mb
+    history = [p.lstrip("\n") for p in git("log", "--format=", "--name-only", "--no-renames", "-m", "-z",
+                                         f"{mb}..{head}", "--").split("\0") if p.strip("\n")]
+    return files, messages, mb, history
 
 
 def publication_problems(ctx, f, ld, sid, s, info, head, texts, checkpoint=False):
@@ -2000,11 +2012,12 @@ def publication_problems(ctx, f, ld, sid, s, info, head, texts, checkpoint=False
     if (ld.get("linear_integration") or {}).get("autoclose") not in ("closing-words", "off"):
         why.append("the GitHub-Linear auto-close behaviour is not recorded as safe for a linking PR (ledger "
                    "linear-integration closing-words or off); the ledger would refuse the PR")
-    files, messages, merge_base = git_range(ctx, info["base"], head)
+    files, messages, merge_base, history = git_range(ctx, info["base"], head)
     if not files:
         why.append("the head adds no change over the base branch")
     reviewed = not ledger.local_review_problems(ld, sid, head, (merge_base, s.get("base")))  # read from the ledger
-    why += gates.path_problems(files, SECRET_PATH, goal_paths(ld, s["goals"]), risk_reviewed=reviewed)[0]
+    why += gates.path_problems(sorted(set(files + history)), SECRET_PATH, goal_paths(ld, s["goals"]),
+                               risk_reviewed=reviewed)[0]
     texts = dict(texts, **{f"commit message {i}": m for i, m in enumerate(messages, 1)})
     return why + gates.closing_problems(texts, f["ticket"])
 
@@ -2268,6 +2281,9 @@ def publish(ctx, f, cl, info, res):
         if remote is None:
             return hold_with(res, ticket, "the remote branch of the recorded pull request no longer exists")
         pr = gh.pr(s["pr"])
+        if pr["draft"] and any(e["intent"]["op"] == "ready" and e["intent"].get("pr") == pr["number"]
+                               for e in outward_entries(data, ticket, "done")):
+            return hold_with(res, ticket, "the owner returned this PR to draft; its ready state is not changed automatically")
         # the identity and the text the service shows NOW: a closing reference that appeared after the create (an edit
         # or a service that appended it) stops every further step on this pull request, ready included
         why = pr_identity_problems(pr, gh.slug, branch, base) + gates.live_text_problems(pr["title"], pr["body"], ticket)
@@ -2371,8 +2387,15 @@ def linear_automation(ctx, info):
     rows = ctx.linear.automation(dest["linear_team_id"])
     # Non-closing references suppress merge transitions, but other events may still move linked tickets.
     for event in ("draft", "review", "mergeable", "start"):
-        matching = [r for r in rows if r.get("event") == event and r.get("targetBranch") in (None, info["base"])]
-        specific = [r for r in matching if r.get("targetBranch") == info["base"]]
+        matching, specific = [], []
+        for row in (r for r in rows if r.get("event") == event):
+            target = row.get("targetBranch")
+            if target is None:
+                matching.append(row)
+            elif not isinstance(target, dict) or target.get("isRegex") is not False:
+                raise Hold("Linear branch automation uses an unsupported pattern; exact branch matching is required")
+            elif target.get("branchPattern") == info["base"]:
+                specific.append(row)
         for row in specific or matching:
             if (row.get("state") or {}).get("type") == "completed":
                 raise Hold("Linear automation completes linked tickets before integrated acceptance; owner setup required")
@@ -2416,14 +2439,27 @@ def intake_step(ctx, pdir, info, model, res):
                   "checks", "integrated", "reviewers", "approvers", "linear_ids")}})}
     entry = journal_entry(data, key)
     if entry and entry["intent"] != intent:
+        if (entry.get("rescope") and entry["state"] != "done" and (entry.get("worker_outcome") or {}).get("exited")
+                and not (pdir / "milestones" / m / "batch.json").exists()):
+            # An explicit owner resume may revise read-only planning after answering a real question.
+            # No published batch or local artifact is replaced, and the previous intent stays auditable.
+            def revise(p, d):
+                old = d["journal"].pop(key)
+                d.setdefault("journal_dropped", []).append({"key": key, "entry": old, "time": portfolio.now(),
+                                                           "reason": "owner re-scoped unpublished source planning"})
+            update(ctx.product, revise)
+            return None
         return res.done("NO_SCOPE", "the intake source, destination or authority changed; reconcile before publishing")
-    existing = ctx.linear.project_issues(data["destination"]["project_id"])
+    dest = data["destination"]
+    existing = [i for i in ctx.linear.project_issues(dest["project_id"], dest["linear_team_id"])
+                if i["team"]["id"] == dest["linear_team_id"] and i["project"]["id"] == dest["project_id"]]
     if entry is None:
         if (pdir / "milestones" / m / "batch.json").exists():
             return res.done("HELD", "the milestone already has a manually authored batch; use its existing publication path")
         def begin(p, d):
             e = portfolio.new_entry(key, "intake", m)
             e["intent"] = intent
+            e["worker_outcome"] = {"exited": False}
             portfolio.move(e, "pending", "owner-scoped feature shaping")
             d.setdefault("journal", {})[key] = e
         update(ctx.product, begin)
@@ -2447,6 +2483,9 @@ def intake_step(ctx, pdir, info, model, res):
         argv = [ctx.claude, "-p", "--model", model, "--output-format", "json", "--json-schema", json.dumps(schema),
                 "--strict-mcp-config", "--no-session-persistence", "--tools", ""]
         proc = ctx.run(argv, ctx.worker_timeout, ctx.worktree, extra_env=WORKER_ENV, stdin=prompt)
+        def stopped(p, d):
+            d["journal"][key]["worker_outcome"] = {"exited": bool(proc.exited), "forced": bool(proc.forced)}
+        update(ctx.product, stopped)
         try:
             env = parse_envelope(proc.stdout) if proc.stdout else None
         except BadOutput:
@@ -2472,8 +2511,9 @@ def intake_step(ctx, pdir, info, model, res):
     plan = entry.get("plan")
     if entry["state"] != "done":
         if plan is None:
-            # Only read-only shaping ran. Confirmed native process death is required before this re-entry;
-            # run_process never relinquishes the writer lock with a live owned process group.
+            if not (entry.get("worker_outcome") or {}).get("exited"):
+                return res.done("HELD", "the shaping process is not confirmed gone; owner must verify it stopped, "
+                                "then use resume --intake-stopped; no second worker starts")
             def reset_shape(p, d):
                 del d["journal"][key]
             update(ctx.product, reset_shape)
@@ -2512,7 +2552,7 @@ def intake_step(ctx, pdir, info, model, res):
                    reason="Opus source shaping and validated feature contracts under standing scope", decided_by=None)
             pf(portfolio.cmd_approve_batch, p, d, milestone=m, approved_by=authority)
             portfolio.ms(d, m)["approval"].update(kind="standing", source_sha256=expected)
-            pf(portfolio.cmd_publish_plan, p, d, product=ctx.product, milestone=m)
+            pf(portfolio.cmd_publish_plan, p, d, product=ctx.product, milestone=m, local_dependencies=True)
             for feature in plan["features"]:
                 issue_entry = d["journal"][f"{ctx.product}/{m}/{feature['id']}"]
                 issue_entry["intake_existing"] = feature["existing"]
@@ -2521,6 +2561,16 @@ def intake_step(ctx, pdir, info, model, res):
         update(ctx.product, materialize)
         return None
     portfolio.check_approval(pdir, data, m)
+    unwritten_links = [key for key, e in data["journal"].items() if e.get("milestone") == m
+                       and e["kind"] == "link" and e["state"] == "planned"]
+    if unwritten_links:
+        def drop_unwritten(p, d):
+            for key in unwritten_links:
+                old = d["journal"].pop(key)
+                d.setdefault("journal_dropped", []).append({"key": key, "entry": old, "time": portfolio.now(),
+                    "reason": "unwritten native relation replaced by canonical batch dependency ordering"})
+        update(ctx.product, drop_unwritten)
+        return None
     entries = [e for e in data["journal"].values() if e.get("milestone") == m and e["kind"] in ("issue", "link")]
     todo = [e for e in entries if e["state"] != "done"]
     if not todo:
@@ -2563,43 +2613,30 @@ def publish_feature(ctx, pdir, data, e, existing, res):
             return outside_wait(ctx, res, key, ["feature creation unconfirmed; readback only, no second create"])
         def begin(p, d):
             rec = d["journal"][key]
-            rec["native_id"] = str(uuid.uuid4())
+            rec.setdefault("native_id", str(uuid.uuid4()))
             portfolio.move(rec, "pending", "native issue creation intent before write")
         update(ctx.product, begin)
         rec = view(ctx.product)["journal"][key]
+        rejected, failure_class = False, "provider-unsuccessful"
         try:
-            ctx.linear.create_issue(rec["native_id"], dest["linear_team_id"], dest["project_id"], draft["title"], body)
-        except CollectorError:
-            pass  # read back; an errors array does not prove the write had no effect
+            rejected = not ctx.linear.create_issue(rec["native_id"], dest["linear_team_id"], dest["project_id"],
+                                                  draft["title"], body).get("ok")
+        except CollectorError as error:
+            rejected = True  # partial/errors/transport outcomes remain ambiguous until service or owner readback
+            failure_class = error.code
+        if rejected:
+            def unknown(p, d):
+                item = d["journal"][key]
+                item["outcome"] = {"class": failure_class, "time": iso(ctx.clock())}
+                portfolio.move(item, "unknown", "readback first; owner may use portfolio resolve --absent after "
+                               "confirmed non-application; retries retain the same native UUID")
+            update(ctx.product, unknown)
         return None
-    blocked, blocker = portfolio.link_ends(data, e)
-    one, two = ctx.linear.issue(blocker), ctx.linear.issue(blocked)
-    if any(i["team_id"] != dest["linear_team_id"] or i["project_id"] != dest["project_id"] for i in (one, two)):
-        return res.done("HELD", "dependency endpoint belongs to another destination")
-    matches = [r for r in ctx.linear.relations(one["id"]) if (r.get("relatedIssue") or {}).get("id") == two["id"]]
-    reverse = [r for r in ctx.linear.relations(one["id"], inverse=True) if (r.get("issue") or {}).get("id") == two["id"]]
-    if reverse:
-        return res.done("HELD", "a reverse existing relation conflicts with the planned dependency; preserved")
-    if any(r.get("type") != "blocks" for r in matches):
-        return res.done("HELD", "a human relation conflicts with the planned dependency; preserved")
-    if matches:
-        finish(blocked + "-blocked-by-" + blocker)
-        return None
-    if e["state"] in ("pending", "unknown"):
-        return outside_wait(ctx, res, key, ["dependency write unconfirmed; not repeated"])
-    def begin_link(p, d):
-        rec = d["journal"][key]
-        rec["native_id"] = str(uuid.uuid4())
-        portfolio.move(rec, "pending", "native dependency intent before write")
-    update(ctx.product, begin_link)
-    try:
-        ctx.linear.create_block(view(ctx.product)["journal"][key]["native_id"], one["id"], two["id"])
-    except CollectorError:
-        pass
-    return None
+    return res.done("HELD", "legacy native dependency outcome needs portfolio reconciliation; "
+                    "new autonomous dependencies use the canonical batch without replacing Linear relations")
 
 
-def observed_findings(ctx, ticket, sid, pr, reviews, threads):
+def observed_findings(ctx, ticket, sid, pr, reviews, threads, comments=()):
     """Import each native review body and conversation as a triage unit, including body-only nitpicks.
 
     Full bodies live only in the worker contract. Stable sources/digests and dispositions stay in the ledger.
@@ -2611,6 +2648,9 @@ def observed_findings(ctx, ticket, sid, pr, reviews, threads):
              for r in reviews if r["body"].strip() and r.get("state") != "PENDING"]
     units += [(f"thread:{pr['number']}:{t['id']}:{digest(t['body'])}", t["body"], t)
               for t in threads if t["body"].strip()]
+    units += [(f"comment:{pr['number']}:{c['id']}:{digest(c['body'])}", c["body"], None)
+              for c in comments if c["body"].strip()
+              and "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->" not in c["body"]]
     for source, body, thread in units:
         found = next(((fid, v) for fid, v in ld["findings"].items() if v["source"] == source), None)
         if found is None:
@@ -2636,6 +2676,27 @@ def outside_wait(ctx, res, ticket, reasons):
     return hold_with(res, ticket, reasons)
 
 
+def completion_id(ld):
+    return canonical_digest({"completed": ld.get("completed"), "reopens": len(ld.get("reopened") or [])})
+
+
+def completion_receipts(data, ticket, ld, target):
+    return [e for e in outward_entries(data, ticket, "done") if e["intent"]["op"] == "linear"
+            and e["intent"].get("state") == target and e["intent"].get("completion") == completion_id(ld)
+            and ledger.same_sha(e["intent"].get("head"), (ld.get("completed") or {}).get("revision"))]
+
+
+def note_complete(ctx, f, ld):
+    """Reconcile the portfolio aggregate only from complete feature evidence, never a partial slice merge."""
+    revision = ld["completed"]["revision"]
+    def record(p, d):
+        current = (d.get("tickets") or {}).get(f["entry"]) or {}
+        if current.get("status") == "merged" and current.get("merge_sha") == revision:
+            return portfolio.NOOP
+        pf(portfolio.cmd_ticket, p, d, key=f["entry"], status="merged", pr=None, merge_sha=revision)
+    update(ctx.product, record)
+
+
 def integrate(ctx, f, cl, info, model, res):
     ticket, ld = f["ticket"], cl["ld"]
     gh, repo = service_repo(ctx)
@@ -2653,6 +2714,17 @@ def integrate(ctx, f, cl, info, model, res):
         ledger_record(ctx, ticket, ["slice-merged", sid, "--merge-sha", pr["merge_sha"]],
                       {"pr": pr["number"], "head": pr["head"], "merge": pr["merge_sha"]})
         return None
+    reqs = requirements(ctx, view(ctx.product), f)
+    accepted = accepted_requirements(view(ctx.product), ticket)
+    if not accepted or accepted["digest"] != reqs["digest"]:
+        if ld["ticket_state"] == "COMPLETE":
+            return hold_with(res, ticket, "the completed feature's requirements changed or lack accepted provenance; "
+                             "owner review/reopen is required, not automatic re-closing")
+        work = dict(cl, kind="workable", slice=None, goals=list(ld["goals"]), requirements_reconcile=True,
+                    why=["Reconcile the changed requirements against ALL feature goals within the existing scope. "
+                         "Re-prove affected acceptance or add a fix slice inside this feature; record the reviewed "
+                         "content digest as an agent assumption. New semantic scope needs owner input."])
+        return dispatch(ctx, f, work, info, model, None, res)
     if cl["kind"] == "ready":
         sid = cl["slices"][0]
         s = ld["slices"][sid]
@@ -2668,7 +2740,8 @@ def integrate(ctx, f, cl, info, model, res):
         if why:
             return hold_with(res, ticket, why)
         reviews, threads = gh.reviews(pr["number"]), gh.threads(pr["number"])
-        feedback, mapped = observed_findings(ctx, ticket, sid, pr, reviews, threads)
+        comments = [c for c in gh.issue_comments(pr["number"]) if c["login"] in info["reviewers"] + info["approvers"]]
+        feedback, mapped = observed_findings(ctx, ticket, sid, pr, reviews, threads, comments)
         if feedback or pr["mergeable_state"] in ("behind", "dirty") or not gh.is_ancestor(gh.tip(info["base"]), pr["head"]):
             work = dict(cl, kind="workable", slice=sid, goals=s["goals"], review_feedback=feedback,
                         why=["Triage all native feedback in this feature; minor findings are fixed here. "
@@ -2731,23 +2804,31 @@ def integrate(ctx, f, cl, info, model, res):
             args += ["--includes", sha]
         ledger_record(ctx, ticket, args, {"head": head, "checks": info["integrated"], "includes": sorted(set(included))})
         ledger_record(ctx, ticket, ["complete"])
+        ld = ledger_data(ctx, ticket)
     if "ticket updates" not in info["operations"]:
+        note_complete(ctx, f, ld)
         return None
     issue = ctx.linear.issue(ticket)
     dest = view(ctx.product)["destination"]
     target = info["linear_ids"]["done_state"]
+    if (completion_receipts(view(ctx.product), ticket, ld, target)
+            and (issue["state_id"] != target or issue["state_type"] != "completed")):
+        return hold_with(res, ticket, "the owner changed a previously completed ticket; do not close it again automatically")
     if (issue["key"] != ticket or issue["team_id"] != dest["linear_team_id"] or issue["project_id"] != dest["project_id"]
             or issue["state_type"] == "canceled" or not ctx.linear.completed_state(dest["linear_team_id"], target)):
         return hold_with(res, ticket, "the feature identity, current state or effective completed target is invalid")
-    intent = {"op": "linear", "ticket": ticket, "repo": gh.slug, "head": head, "issue": issue["id"], "state": target}
+    intent = {"op": "linear", "ticket": ticket, "repo": gh.slug, "head": head, "issue": issue["id"], "state": target,
+              "completion": completion_id(ld)}
     def close_current():
         fresh = ctx.linear.issue(ticket)
+        if gh.tip(info["base"]) != head:
+            raise Hold("the integration head advanced after verification; no state update requested")
         if fresh["state_id"] == target and fresh["state_type"] == "completed":
             return {"ok": True}  # already completed by the owner; read back and record, never overwrite content
         if any(fresh[k] != issue[k] for k in ("id", "state_id", "updated_at", "team_id", "project_id")):
             raise Hold("the ticket changed after verification; no state update requested")
         return ctx.linear.set_state(issue["id"], target)
-    return write_step(ctx, f, gh, intent, close_current, res)
+    return write_step(ctx, f, gh, intent, close_current, res, after=lambda unused: note_complete(ctx, f, ld))
 
 
 def choose_and_dispatch(ctx, data, feats, local, owner, info, model, res):
@@ -2765,10 +2846,20 @@ def choose_and_dispatch(ctx, data, feats, local, owner, info, model, res):
                 ld = ledger_data(ctx, f["ticket"])
             except (OSError, ValueError, KeyError, ledger.Refused):
                 ld = None
-            complete[node] = bool(ld and ld["ticket_state"] == "COMPLETE" and not completion_problems(ld)
-                                  and ("ticket updates" not in info["operations"] or any(
-                                      e["intent"]["op"] == "linear" and e["intent"].get("state") == info["linear_ids"]["done_state"]
-                                      for e in outward_entries(data, f["ticket"], "done"))))
+            valid = bool(ld and ld["ticket_state"] == "COMPLETE" and not completion_problems(ld))
+            if valid and "ticket updates" in info["operations"]:
+                target = info["linear_ids"]["done_state"]
+                receipts = completion_receipts(data, f["ticket"], ld, target)
+                valid = bool(receipts)
+                if valid:
+                    issue, dest = ctx.linear.issue(f["ticket"]), data["destination"]
+                    valid = (issue["key"] == f["ticket"] and issue["team_id"] == dest["linear_team_id"]
+                             and issue["project_id"] == dest["project_id"] and issue["state_id"] == target
+                             and issue["state_type"] == "completed"
+                             and any(e["intent"].get("issue") == issue["id"] for e in receipts))
+            complete[node] = valid
+            if valid:
+                note_complete(ctx, f, ld)
         return complete[node]
 
     def contradiction(node):
@@ -2788,6 +2879,12 @@ def choose_and_dispatch(ctx, data, feats, local, owner, info, model, res):
     def prs_of(ticket):
         if ticket not in cache:
             cache[ticket] = ctx.prs(ticket)
+            if info["checks"]:
+                for pr in cache[ticket]:
+                    required = [(n, a) for n, a in info["checks"] if (n, a) != ("CodeRabbit", "coderabbitai")]
+                    bad, pending = gates.check_problems(required, ctx.github.check_runs(pr["head"], statuses=True),
+                                                       pr["head"]) if required else ([], [])
+                    pr["checks"] = "fail" if bad else "pending" if pending else "pass"
         return cache[ticket]
     kinds = {}
     for n in list(order):
@@ -2931,6 +3028,7 @@ def dispatch(ctx, f, cl, info, model, owner, res):
                 kind, sig = "bad", f"malformed:{e.code}"
     usage = usage_from(env)
     moved = post is not None and changed(pre, post)
+    code_context = canonical_digest({"head": post["head"], "dirty": post["dirty"]}) if post is not None else "unobserved"
     outcome = {"kind": kind, "exit": proc.returncode if isinstance(proc.returncode, int) else None,
                "changed": moved, "exited": bool(proc.exited), "forced": bool(proc.forced), "time": iso(ctx.clock())}
     streak, receipt = None, None
@@ -2950,7 +3048,7 @@ def dispatch(ctx, f, cl, info, model, owner, res):
                 failed = "worker-failed"
             else:
                 verified = classify(ctx, f, post, lambda t: post_prs)["kind"] == "ready"
-                if moved or verified:
+                if moved or (verified and not cl.get("requirements_reconcile")):
                     passed = True
                 else:
                     failed = "ready-claim-unverified" if claim == "ready" else "no-change"
@@ -2965,11 +3063,12 @@ def dispatch(ctx, f, cl, info, model, owner, res):
         state, note = "unknown", "the worker's effects could not be read back; not repeating"
     elif not proc.exited:
         state, note = "unknown", "the local worker is not confirmed gone; no other writer starts"
-    elif kind == "limit" and not proc.forced:
+    elif kind == "limit" and not proc.forced and not remote_moved(pre, post):
         note = "worker stopped by a provider limit; any progress is recorded as a checkpoint, not as completion"
     elif receipt is None:
         state, note = "unknown", f"worker {kind} without an operation receipt; not repeating until the owner reads it back"
     if receipt is not None and state == "done":
+        outcome["progress"] = bool(passed)
         def save_receipt(p, d):  # kept apart from `finish`, so a crash right after the report cannot lose it
             d["journal"][key]["receipt"] = receipt
         update(ctx.product, save_receipt)
@@ -2994,18 +3093,20 @@ def dispatch(ctx, f, cl, info, model, owner, res):
         if limit:
             sec["hold"] = {"reason": "provider-limit", "retry_at": retry_at, "since": iso(ctx.clock())}
         if passed or failed:
-            pf(portfolio.cmd_attempt, p, d, action=action, inputs=f"{ticket}|{cl.get('slice')}|{failed or 'progress'}",
+            pf(portfolio.cmd_attempt, p, d, action=action,
+               inputs=f"{ticket}|{cl.get('slice')}|{failed or 'progress'}|{code_context}",
                result="pass" if passed else "fail", failure_class="defect", retry_when="the owner reviews the failure "
                "and unblocks the feature")
         if failed and portfolio.stopped_attempts(d, only=action):
             streak = failed
             diagnoses = sec.setdefault("diagnoses", {})
             old = diagnoses.get(ticket)
-            if cl.get("diagnosis") or (old and old["signature"] == failed and old["state"] == "done"):
+            signature = failed + ":" + code_context[:16]
+            if cl.get("diagnosis") or (old and old["signature"] == signature and old["state"] == "done"):
                 block(p, d, action, f"the failure ({failed}) persists after targeted diagnosis and replanning",
                       "the owner supplies missing information or scope, then runs resume --ticket")
             else:
-                diagnoses[ticket] = {"signature": failed, "state": "pending"}
+                diagnoses[ticket] = {"signature": signature, "state": "pending"}
         if cl.get("diagnosis"):
             sec.setdefault("diagnoses", {}).setdefault(ticket, {})["state"] = "done"
         if blocked:
@@ -3042,13 +3143,23 @@ def cmd_stop(args):
 def cmd_resume(args):
     by, note = portfolio.need_name(args.by, "--by"), portfolio.need_name(args.note, "--note")
     cleared = []
-    if sum(bool(x) for x in (args.ticket, args.identity, args.scope)) > 1:
-        raise portfolio.Refused("resume takes at most one of --ticket, --identity and --scope")
+    intake_stopped = getattr(args, "intake_stopped", False)
+    if sum(bool(x) for x in (args.ticket, args.identity, args.scope, intake_stopped)) > 1:
+        raise portfolio.Refused("resume takes at most one of --ticket, --identity, --scope and --intake-stopped")
 
     def clear(pdir, data):
         active = {b["action"] for b in portfolio.active_blockers(data)}
-        if args.scope:
+        if intake_stopped:
             actions = []
+            for intake in data.get("journal", {}).values():
+                if intake.get("kind") == "intake" and not intake.get("plan") and intake["state"] != "done":
+                    intake["worker_outcome"] = {"exited": True, "by": clean(by, 60), "note": clean(note)}
+                    cleared.append("owner-confirmed shaping termination")
+        elif args.scope:
+            actions = []
+            for intake in data.get("journal", {}).values():
+                if intake.get("kind") == "intake" and intake["state"] != "done":
+                    intake["rescope"] = {"by": clean(by, 60), "note": clean(note), "time": portfolio.now()}
             e = journal_entry(data, f"{args.product}/delivery-scope")
             if e and e.get("state") == "done":  # the next run freezes the profile's scope again, on the record
                 portfolio.move(e, "planned", f"owner approved a new batch scope by {clean(by, 60)}: {clean(note)}")
@@ -3160,6 +3271,8 @@ def build_parser():
     s.add_argument("--identity", action="store_true")
     s.add_argument("--scope", action="store_true", help="re-freeze the batch scope from the profile (owner approval "
                                                         "of a widening)")
+    s.add_argument("--intake-stopped", action="store_true", help="owner finding that the previous shaping process "
+                   "is confirmed gone; never use without checking the owned process")
     return p
 
 

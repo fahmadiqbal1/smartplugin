@@ -179,7 +179,7 @@ def path_problems(files, secret_re, covered=(), risk_reviewed=False):
 # `refs`, `references`, `part of`, `contributes to` (and `related to`) apply no merge status. The same words next to a
 # GitHub issue number (`#12`, `owner/repo#12`) or an issue URL are GitHub's own closing keywords. A word that is not
 # directly followed by a reference is plain prose and is not a link, so it is not matched.
-CLOSING_WORD = (r"(?<![A-Za-z0-9_])(?:close[sd]?|closing|fix(?:e[sd]|ing)?|resolv(?:e[sd]?|ing)|complet(?:e[sd]?|ing))"
+CLOSING_WORD = (r"(?<![A-Za-z0-9_])(?:close[sd]?|closing|fix(?:e[sd]|ing)?|resolv(?:e[sd]?|ing)|complet(?:e[sd]?|ing)|implement(?:s|ed|ing)?|linear\s+issue)"
                 r"(?![A-Za-z0-9_])[\s:,(\[-]*")
 CLOSING_RE = re.compile(CLOSING_WORD + r"(?:https?://\S+|(?:[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)?#[0-9]+|(?-i:[A-Z][A-Z0-9]*-[0-9]+))",
                         re.I)
@@ -256,12 +256,12 @@ def intake_problems(plan, existing):
     if plan["questions"]:
         return ["source clarification needed: " + q for q in plan["questions"]]
     features = plan["features"]
-    if not isinstance(features, list) or not features:
+    if not isinstance(features, list) or not features or len(features) > 999:
         return ["no feature outcomes were identified"]
     ids, titles, mapped = set(), set(), set()
     for f in features:
         if (not isinstance(f, dict) or set(f) != {"id", "title", "description", "depends", "existing"}
-                or not isinstance(f["id"], str) or not re.fullmatch(r"T[1-9][0-9]*", f["id"])
+                or not isinstance(f["id"], str) or not re.fullmatch(r"T[1-9][0-9]{0,2}", f["id"])
                 or not all(isinstance(f[k], str) and f[k].strip() for k in ("title", "description"))
                 or "done when" not in f["description"].lower()
                 or not isinstance(f["depends"], list) or not all(isinstance(x, str) for x in f["depends"])

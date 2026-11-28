@@ -24,7 +24,7 @@ Then approve the batch again.
 
 ## Standing-scope publication
 
-The source-intake controller uses the same issue/link journal under explicit owner-approved `Feature intake` scope. It allocates a native UUID before each create and reads the complete destination back; pending writes are reconciled, never blindly repeated. Existing features are attached by verified identity or stable marker, never title alone. Standing brief and batch provenance is labelled `kind=standing`. No runtime source pack is published. Interactive publication below retains its manual approval flow.
+The source-intake controller uses the existing issue journal and canonical batch dependencies under explicit owner-approved `Feature intake` scope. Native relation creation can replace concurrent human edits, so the autonomous path does not call it; interactive linking remains separate below. It allocates a native UUID before each create and reads the complete destination back; pending writes are reconciled, never blindly repeated. Existing features are attached by verified identity or stable marker, never title alone. Standing brief and batch provenance is labelled `kind=standing`. No runtime source pack is published. Interactive publication below retains its manual approval flow.
 
 ## Publishing a batch
 1. `portfolio.py approval-status <product> --milestone <M>` must print `APPROVAL MATCHES`. Then `portfolio.py lock <product>` and `portfolio.py publish-plan <product> --milestone <M>`.

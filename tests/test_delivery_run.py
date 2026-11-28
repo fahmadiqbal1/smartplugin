@@ -94,6 +94,7 @@ class RunCase(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
+        os.environ.pop("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", None)
         os.environ.pop("LINEAR_API_KEY", None)  # no real key is ever read: the tests inject their own environment
         self.pdir = self.tmp / "products" / P
         self.root = self.tmp / "plugin"
@@ -1096,6 +1097,17 @@ class TestDispatchAndValidation(RunCase):
         self.assertIn("serial delivery: ACME-1 is not finished; no other feature starts", " ".join(res.lines))
         self.assertEqual(len([r for r in self.record()["attempt_log"] if r["action"] == "deliver:ACME-1"]), 3)
 
+    def test_new_code_progress_is_not_misclassified_as_the_identical_failed_repair(self):
+        for head in ("8" * 40, "9" * 40):
+            def worker(head=head):
+                self.local["head"] = head
+                return self.ok({"schema": 1, "ticket": "ACME-1", "status": "failed"})
+            self.responses = [worker]
+            self.go(once=True)
+        self.assertEqual(self.blockers(), [])
+        self.assertNotIn("ACME-1", self.record()["delivery_run"].get("diagnoses", {}))
+        self.assertEqual([x["result"] for x in self.record()["attempt_log"]], ["fail", "fail"])
+
     def test_detect_limit_uses_only_provider_supplied_information(self):
         now = self.now
         err = dr.Proc(1, "", "")
@@ -1404,6 +1416,20 @@ class TestIdentity(RunCase):
 
 
 class TestQuotaAndResume(RunCase):
+    def test_quota_exit_cannot_checkpoint_an_unreceipted_known_remote_pr_change(self):
+        self.write_profile(features="ACME-1")
+        self.make_ready("ACME-1", 11)
+        self.lg("finding", PROFILE, "ACME-1", "--id", "F1", "--source", "review", "--severity", "nit",
+                "--summary", "fix this in the feature", "--slice", "P1")
+        def worker():
+            self.prs["ACME-1"][0]["head"] = "a" * 40
+            return self.limit(self.now + 60)
+        self.responses = [worker]
+        self.go(once=True)
+        self.assertEqual(self.dispatches()[0]["state"], "unknown")
+        self.assertNotIn("ACME-1", self.record()["delivery_run"].get("checkpoints", {}))
+        self.assertIn(dr.TICKET_PREFIX + "ACME-1", self.blockers())
+
     def test_limit_with_a_provider_reset_waits_then_resumes_attributable_partial_work(self):
         reset = self.now + 120
 
@@ -2575,7 +2601,7 @@ class TestWorkerRequirements(RunCase):
         self.assertIn("Done when: acceptance criterion 1 holds.", reqs["description"])
         self.assertEqual([c["body"] for c in reqs["comments"]],
                          ["Please also handle the empty state.", "Decision: use the retry wrapper."])
-        body = {k: reqs[k] for k in ("source", "version", "title", "description", "comments")}
+        body = {k: reqs[k] for k in ("title", "description", "comments")}
         self.assertEqual(reqs["digest"], dr.canonical_digest(body))  # the digest is of exactly this content
         self.assertIsNone(reqs["changed_since_last_dispatch"])
         # the worker's actual prompt carries it (the requirements reach the model, not only a helper's return value)
@@ -2754,7 +2780,7 @@ class TestWorkerRequirements(RunCase):
         self.assertEqual(self.run_kw[0]["stdin"], prompt)  # it was handed over as the child's stdin, whole
         self.assertTrue(all(len(a) < 2000 for a in argv))  # the argument list never carries it
         self.assertFalse([a for a in argv if "Final acceptance" in a or "LAST-COMMENT" in a])
-        body = {k: reqs[k] for k in ("source", "version", "title", "description", "comments")}
+        body = {k: reqs[k] for k in ("title", "description", "comments")}
         self.assertEqual(reqs["digest"], dr.canonical_digest(body))
         # the controller observed the native viewer and the team (read-only) before reading the ticket
         queries = [c["query"] for c in self.linear_calls]

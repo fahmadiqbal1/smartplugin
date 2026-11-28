@@ -13,6 +13,8 @@ are ancestors of the accepted revision is verified by the live collector (stage 
 Every refusal prints "REFUSED: <why>" and exits 3.
 """
 import argparse
+import contextlib
+import importlib.util
 import json
 import os
 import re
@@ -62,6 +64,8 @@ def load(repo, ticket):
     if not f.is_file():
         raise Refused(f"ticket {repo}/{ticket} is not initialised (run init first)")
     data = json.loads(f.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise Refused(f"ticket {repo}/{ticket} ledger is not a JSON object")
     # Older ledgers gain only empty collections in memory. Existing evidence is never given
     # revision/command fields, so historical proof stays unbound (stale for every current gate), and
     # the counters recorded before provenance tracking are frozen as "legacy", not human interventions.
@@ -73,6 +77,25 @@ def load(repo, ticket):
     if "schema" not in data:
         data.setdefault("legacy_counts", {k: data.get(k, 0) for k in COUNTERS})
     return d, data
+
+
+_lock_helpers = None
+
+
+@contextlib.contextmanager
+def writer_lock(repo, ticket):
+    """Reuse the portfolio's portable lock across the entire ledger read/check/write transaction."""
+    global _lock_helpers
+    if _lock_helpers is None:
+        spec = importlib.util.spec_from_file_location("_ledger_locks", Path(__file__).with_name("portfolio.py"))
+        _lock_helpers = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_lock_helpers)
+    d = ticket_dir(repo, ticket)
+    try:
+        with _lock_helpers.file_lock(state_root() / ".locks" / repo / (ticket + ".lock"), "feature ledger"):
+            yield
+    except _lock_helpers.Refused as error:
+        raise Refused(str(error))
 
 
 def write_text(path, text):
@@ -456,12 +479,12 @@ def cmd_move(a, d, data):
         if unmet:
             raise Refused(f"{a.goal} cannot be READY: dependencies not VERIFIED: {', '.join(unmet)}")
     elif (old, new) == ("READY", "IN_PROGRESS"):
-        if not data["plan"]["approved_by"]:
+        if not data["plan"]["approved_by"] or data["plan"].get("basis") == "policy":
             raise Refused("plan not approved yet (run plan-approved first)")
     elif (old, new) == ("IN_PROGRESS", "VERIFYING"):
         pass
     elif (old, new) == ("VERIFYING", "IN_PROGRESS"):
-        if g["remediations"] >= MAX_REMEDIATIONS:
+        if g["remediations"] >= MAX_REMEDIATIONS and data["plan"].get("kind") != "standing":
             raise Refused(f"{a.goal} already had {MAX_REMEDIATIONS} remediation rounds; "
                           "move it to BLOCKED with a root-cause reason and ask the lead")
         g["remediations"] += 1
@@ -525,6 +548,10 @@ def cmd_evidence(a, d, data):
                           "reuse never carries proof to another revision, run the proof again there")
         if src["proof"] == a.proof:
             raise Refused(f"{a.reuse} is already the evidence for proof {a.proof}")
+        source_order = g["evidence"].index(src)
+        if any(e["proof"] == a.proof and same_sha(e.get("revision"), src["revision"])
+               for e in g["evidence"][source_order + 1:]):
+            raise Refused("a newer run already supersedes this evidence for the target proof; run it again")
         g["evidence"].append({
             "proof": a.proof, "file": src["file"], "result": "pass", "time": now(), "by": by,
             "revision": src["revision"], "command": src["command"],
@@ -603,6 +630,8 @@ def review_covered(s, reviewer=None):
     if not s.get("base") or not s.get("head"):
         return False
     passes = standing_passes(s, reviewer)
+    if same_sha(s["base"], s["head"]):
+        return any(same_sha(r["from"], s["base"]) and same_sha(r["to"], s["head"]) for r in passes)
     reachable = {s["base"].lower()}
     grew = True
     while grew:
@@ -665,6 +694,8 @@ def cmd_slice_pr(a, d, data):
         raise Refused(f"{a.slice_id} is {s['state']}; record a new slice for new work")
     if a.pr <= 0:
         raise Refused("--pr must be a positive pull request number")
+    if any(sid != a.slice_id and other.get("pr") == a.pr for sid, other in live_slices(data).items()):
+        raise Refused("this PR already belongs to another live slice; drop that slice before replacing it")
     if s["pr"] is not None and s["pr"] != a.pr:
         raise Refused(f"{a.slice_id} already has PR {s['pr']}; one PR per slice "
                       "(drop this slice and add a new one to replace the PR)")
@@ -787,6 +818,9 @@ def slice_problems(data, sid, required_reviewers):
                        "a pass by another reviewer does not replace it")
     for fid in open_findings(data, sid):
         why.append(f"open finding {fid} ({data['findings'][fid]['severity']}) is attached to this slice")
+    linking = s.get("ticket_ref") == "linking" or data["ticket"].lower() in (s.get("branch") or "").lower()
+    if linking and (data.get("linear_integration") or {}).get("autoclose") not in ("closing-words", "off"):
+        why.append("the linking PR's current Linear integration mode is unsafe or unverified")
     return why
 
 
@@ -881,6 +915,8 @@ def completion_problems(data):
     for sid, s in live.items():
         if s["state"] != "MERGED":
             why.append(f"{sid} is {s['state']}, not MERGED")
+        if not reviewed_through_head(s):
+            why.append(f"{sid} has no standing passing review coverage of its delivered head")
     merged_goals = {gid for s in live.values() if s["state"] == "MERGED" for gid in s["goals"]}
     for gid, g in data["goals"].items():
         if g["state"] not in ("VERIFIED", "DEFERRED"):
@@ -892,10 +928,11 @@ def completion_problems(data):
                 why.append(f"{gid} was VERIFIED before proof was bound to a revision (legacy); "
                            "re-prove it (BLOCKED, READY, then evidence with --revision and --command)")
             else:
-                missing, failed, stale = fresh_status(g, g["verified_revision"])
+                delivered_head = next((s.get("head") for s in live.values() if s["state"] == "MERGED"
+                                       and gid in s["goals"]), None)
+                missing, failed, stale = fresh_status(g, delivered_head)
                 if missing or failed or stale:
-                    why.append(f"{gid} has no passing evidence bound to its verified revision "
-                               f"{g['verified_revision']}")
+                    why.append(f"{gid} has no passing evidence at its delivered slice head {delivered_head}")
     for fid in open_findings(data):
         why.append(f"finding {fid} ({data['findings'][fid]['severity']}) is still open")
     # Resolved text is not delivery: a finding closed as fixed counts only when its fix revision is named in
@@ -1009,7 +1046,7 @@ def cmd_scorecard(a):
             by_count[by] = by_count.get(by, 0) + 1
     legacy = data.get("legacy_counts") or {}
     cur = {k: data.get(k, 0) - legacy.get(k, 0) for k in COUNTERS}
-    interventions = sum(cur.values())
+    interventions = cur["approvals"] + cur["questions_answered"]
     print(f"Scorecard {data['repo']}/{data['ticket']}")
     print(f"Goals verified / total: {verified}/{total}")
     print(f"Remediation rounds used: {rounds}")
@@ -1022,7 +1059,8 @@ def cmd_scorecard(a):
     print("Evidence entries by producer: "
           + (", ".join(f"{k} {v}" for k, v in sorted(by_count.items())) or "none"))
     print(f"Human interventions: {interventions} (approvals {cur['approvals']} + "
-          f"questions answered {cur['questions_answered']} + stops {cur['stops']})")
+          f"questions answered {cur['questions_answered']})")
+    print(f"Automatic/blocking stops (not counted as human interventions): {cur['stops']}")
     if sum(legacy.values()):
         print(f"Legacy interventions recorded before provenance tracking: {sum(legacy.values())} "
               "(not verified as human, not counted above)")
@@ -1201,17 +1239,19 @@ def main(argv=None):
     a = build_parser().parse_args(argv)
     try:
         if a.cmd == "init":
-            cmd_init(a)
+            with writer_lock(a.repo, a.ticket):
+                cmd_init(a)
         elif a.cmd in READERS:
             READERS[a.cmd](a)
         else:
-            d, data = load(a.repo, a.ticket)
-            if data["ticket_state"] == "COMPLETE" and a.cmd not in COMPLETE_OK:
-                raise Refused(f"the feature is COMPLETE; '{a.cmd}' would change what was accepted. "
-                              "Run reopen --reason ... --approved-by <human> first")
-            WRITERS[a.cmd](a, d, data)
-            audit(data, a.cmd, vars_of(a))
-            save(d, data)
+            with writer_lock(a.repo, a.ticket):
+                d, data = load(a.repo, a.ticket)
+                if data["ticket_state"] == "COMPLETE" and a.cmd not in COMPLETE_OK:
+                    raise Refused(f"the feature is COMPLETE; '{a.cmd}' would change what was accepted. "
+                                  "Run reopen --reason ... --approved-by <human> first")
+                WRITERS[a.cmd](a, d, data)
+                audit(data, a.cmd, vars_of(a))
+                save(d, data)
     except Refused as e:
         print(f"REFUSED: {e}")
         return EXIT_REFUSED

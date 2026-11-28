@@ -34,6 +34,7 @@ class Service:
         self.next_pr = 21
         self.full_name, self.default_branch = SLUG, "main"
         self.files, self.messages = ["src/a.py"], ["add the feature"]
+        self.history_files = None
         self.push_mode = self.create_mode = self.ready_mode = "ok"
         self.pr_repo = SLUG
         self.garbage_pr_read = False
@@ -79,13 +80,16 @@ class Service:
         if cmd == "diff":
             return dr.Proc(0, "".join(f + "\0" for f in self.files), "")
         if cmd == "log":
+            if "--name-only" in argv:
+                return dr.Proc(0, "".join(p + "\0" for p in (self.history_files or self.files)), "")
             return dr.Proc(0, "".join(m + "\0" for m in self.messages), "")
         assert cmd == "push", argv
-        url, refspec = argv[4], argv[5]
+        assert argv[4] == "--no-follow-tags", argv
+        url, refspec = argv[5], argv[6]
         sha, ref = refspec.split(":")
         branch = ref[len("refs/heads/"):]
         assert url == f"https://github.com/{SLUG}.git" and ref.startswith("refs/heads/"), argv
-        assert not any(a.startswith("--") for a in argv[4:]) and "origin" not in argv, argv  # never forced, never `origin`
+        assert not any(a.startswith("--") for a in argv[5:]) and "origin" not in argv, argv
         mode = self.push_mode
         self.wrote("push", branch, sha, self.branches.get(branch))
         if mode == "crash_before":
@@ -306,9 +310,9 @@ class TestPublicationPath(PubCase):
         self.proved()
         self.go(once=True)
         push = next(c for c in self.svc.calls if c[0] == "git" and "push" in c)
-        self.assertEqual(push[3:], ["push", f"https://github.com/{SLUG}.git", f"{HEAD}:refs/heads/{BRANCH}"])
+        self.assertEqual(push[3:], ["push", "--no-follow-tags", f"https://github.com/{SLUG}.git", f"{HEAD}:refs/heads/{BRANCH}"])
         self.assertNotIn("origin", push)
-        self.assertFalse([a for a in push[3:] if a.startswith("-")])  # no --force, --delete, --no-verify or other flag
+        self.assertEqual([a for a in push[3:] if a.startswith("-")], ["--no-follow-tags"])
 
     def test_a_new_commit_on_the_same_owned_branch_is_pushed_and_the_pr_head_is_read_back_into_the_ledger(self):
         self.proved()
@@ -784,6 +788,14 @@ class TestSerialDiscipline(PubCase):
 
 
 class TestWorkerAndGates(PubCase):
+    def test_secret_path_added_and_removed_in_history_is_blocked_before_push(self):
+        self.proved()
+        self.svc.history_files = ["src/a.py", ".env"]
+        result = self.go(once=True)
+        self.assertEqual(result.status, "HELD")
+        self.assertEqual(self.svc.writes, [])
+        self.assertIn("secret", " ".join(result.lines))
+
     def test_the_native_worker_argv_has_no_session_persistence_and_keeps_every_control(self):
         self.responses = [self.ok()]
         self.go(once=True)
@@ -800,7 +812,8 @@ class TestWorkerAndGates(PubCase):
         g = dr.gates
         for text in ("Closes ACME-1", "fixes ACME-1", "Fixed: ACME-1", "resolving ACME-2", "completed ACME-3",
                      "closing #12", "fix owner/repo#4", "resolves https://linear.app/x/issue/ACME-1/y",
-                     "FIXES acme-1"):
+                     "FIXES acme-1", "implement ACME-1", "implements ACME-1", "implemented ACME-1",
+                     "implementing ACME-1", "linear issue ACME-1"):
             self.assertTrue(g.closing_problems({"t": text}, "ACME-1"), text)
         for text in ("Refs ACME-1", "Part of ACME-1", "contributes to ACME-1", "related to ACME-1",
                      "fix utf-8 handling", "completes the tests", "Fixes the build, see ACME-1", "disclose ACME-1"):
@@ -819,7 +832,7 @@ class TestWorkerAndGates(PubCase):
             return dr.Proc(0, "{}", "")
         out = dr.adapters.git_push(run, "/w", SLUG, "feat/acme-1-work", HEAD)
         self.assertEqual(out, {"ok": True, "timed_out": False})
-        self.assertEqual(calls[0][0], ["git", "-C", "/w", "push", f"https://github.com/{SLUG}.git",
+        self.assertEqual(calls[0][0], ["git", "-C", "/w", "push", "--no-follow-tags", f"https://github.com/{SLUG}.git",
                                        f"{HEAD}:refs/heads/feat/acme-1-work"])
         for slug, branch, head in (("not a slug", "feat/x", HEAD), (SLUG, "../x", HEAD), (SLUG, "feat/x", "abc"),
                                    (SLUG, "x;rm -rf", HEAD)):

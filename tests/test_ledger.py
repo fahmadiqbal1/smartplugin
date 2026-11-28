@@ -836,6 +836,8 @@ class TestFeatureCompletion(DeliveryCase):
         self.prove("G2")
         self.open_slice("P1", "G1", 1)
         self.open_slice("P2", "G2", 2)
+        self.review(BASE, REV_A, sid="P1")
+        self.review(BASE, REV_A, sid="P2")
         self.merge("P1", MERGE1)
         self.integrated([MERGE1])
         self.refused("complete", REPO, T, contains="P2 is OPEN, not MERGED")
@@ -1101,6 +1103,149 @@ class TestAuthorityAndInterventions(LedgerCase):
         self.refused("assume", REPO, T, "--text", "x", "--kind", "agent", contains="--by")
         self.ok("assume", REPO, T, "--text", "use TLS", "--approved-by", "alice")
         self.assertRegex(self.ok("scorecard", REPO, T), r"Human interventions: 1 ")
+
+
+class TestNativeReviewCorrections(DeliveryCase):
+    def prepared(self, head=REV_A):
+        self.init()
+        self.add_goal(proofs=("p1",))
+        self.prove()
+        self.open_slice(head=head)
+
+    def test_policy_label_with_an_approver_is_still_not_plan_approval(self):
+        self.init()
+        self.add_goal()
+        self.approve_plan()
+        data = self.data()
+        data["plan"]["basis"] = "policy"
+        (self.tdir / "ledger.json").write_text(json.dumps(data))
+        self.refused("move", REPO, T, "G1", "IN_PROGRESS", contains="plan not approved")
+
+    def test_a_live_pr_cannot_be_counted_as_two_slices(self):
+        self.prepared()
+        self.add_goal("G2")
+        self.ok("add-slice", REPO, T, "--id", "P2", "--title", "Part two", "--goals", "G2")
+        args = ("slice-pr", REPO, T, "P2", "--pr", "1", "--branch", BRANCH, "--head", REV_A,
+                "--base", BASE, "--ticket-ref", "linking")
+        self.refused(*args, contains="another live slice")
+        self.ok("slice-drop", REPO, T, "P1", "--reason", "replace")
+        self.ok(*args)
+
+    def test_equal_base_and_head_requires_a_real_named_review(self):
+        self.init()
+        self.add_goal(proofs=("p1",))
+        self.prove(rev=BASE)
+        self.open_slice(head=BASE)
+        self.refused("slice-check", REPO, T, "P1", contains="no passing review")
+        self.review(BASE, BASE)
+        self.ok("slice-check", REPO, T, "P1")
+        self.refused("slice-check", REPO, T, "P1", "--require-reviewer", "never-ran", contains="never-ran")
+
+    def test_old_reuse_cannot_override_a_new_failed_target_run(self):
+        self.init()
+        self.add_goal()
+        self.evidence("G1", 1)
+        source = self.data()["goals"]["G1"]["evidence"][0]["file"]
+        args = ("evidence", REPO, T, "G1", "--proof", "2", "--reuse", source, "--reason", "same command covers both")
+        self.ok(*args)
+        self.evidence("G1", 2, "fail")
+        self.refused(*args, contains="newer run")
+        self.assertEqual(self.data()["goals"]["G1"]["evidence"][-1]["result"], "fail")
+
+    def test_complete_needs_review_even_after_a_confirmed_merge(self):
+        self.prepared()
+        self.merge("P1", MERGE1)
+        self.integrated([MERGE1])
+        self.refused("complete", REPO, T, contains="standing passing review")
+        self.review(BASE, REV_A)
+        self.ok("complete", REPO, T)
+
+    def test_completion_checks_delivered_head_instead_of_historical_verification(self):
+        self.prepared(head=REV_B)
+        self.review(BASE, REV_B)
+        self.merge("P1", MERGE1)
+        self.integrated([MERGE1])
+        self.refused("complete", REPO, T, contains="delivered slice head")
+        self.evidence("G1", 1, "fail", rev=REV_B)
+        self.refused("complete", REPO, T, contains="delivered slice head")
+        self.evidence("G1", 1, rev=REV_B)
+        self.ok("complete", REPO, T)
+        self.assertEqual(self.data()["goals"]["G1"]["verified_revision"], REV_A)
+
+    def test_readiness_rechecks_changed_linear_mode(self):
+        self.prepared()
+        self.review(BASE, REV_A)
+        self.ok("slice-check", REPO, T, "P1")
+        self.record_integration("any-linked")
+        self.refused("slice-check", REPO, T, "P1", contains="integration mode")
+
+    def test_automatic_stops_are_not_human_interventions(self):
+        self.init()
+        self.add_goal()
+        self.ok("move", REPO, T, "G1", "BLOCKED", "--reason", "automatic failure")
+        out = self.ok("scorecard", REPO, T)
+        self.assertIn("Human interventions: 0", out)
+        self.assertIn("Automatic/blocking stops (not counted as human interventions): 1", out)
+
+    def test_non_object_root_is_an_explicit_refusal(self):
+        self.init()
+        (self.tdir / "ledger.json").write_text("null")
+        self.refused("status", REPO, T, contains="not a JSON object")
+
+    def test_standing_plan_tracks_remediation_without_fixed_reasoning_ceiling(self):
+        self.init()
+        self.add_goal()
+        self.ok("plan-approved", REPO, T, "--version", "1", "--approved-by", "owner standing scope",
+                "--standing-note", "explicit routine delivery scope")
+        self.ok("move", REPO, T, "G1", "IN_PROGRESS")
+        for _ in range(3):
+            self.ok("move", REPO, T, "G1", "VERIFYING")
+            self.ok("move", REPO, T, "G1", "IN_PROGRESS")
+        self.assertEqual(self.data()["goals"]["G1"]["remediations"], 3)
+
+    def test_concurrent_complete_cannot_overwrite_a_new_finding(self):
+        import importlib.util
+        import threading
+        from unittest import mock
+        self.prepared()
+        self.review(BASE, REV_A)
+        self.merge("P1", MERGE1)
+        self.integrated([MERGE1])
+        spec = importlib.util.spec_from_file_location("ledger_race_fixture", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        entered, release, complete_done = threading.Event(), threading.Event(), threading.Event()
+        original = module.WRITERS["finding"]
+        def finding(*args):
+            entered.set()
+            release.wait(3)
+            return original(*args)
+        module.WRITERS["finding"] = finding
+        results = {}
+        def run_finding():
+            results["finding"] = module.main(["finding", REPO, T, "--id", "F1", "--severity", "required",
+                                              "--summary", "concurrent defect", "--source", "native review"])
+        def complete():
+            try:
+                results["complete"] = module.main(["complete", REPO, T])
+            finally:
+                complete_done.set()
+        with mock.patch.dict(os.environ, {"FAHMAD_PIPELINE_STATE": str(self.state)}):
+            first = threading.Thread(target=run_finding)
+            second = threading.Thread(target=complete)
+            first.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                second.start()
+                self.assertFalse(complete_done.wait(1))
+            finally:
+                release.set()
+                first.join(5)
+                if second.ident is not None:
+                    second.join(5)
+        self.assertEqual(results, {"finding": 0, "complete": 3})
+        self.assertIn("F1", self.data()["findings"])
+        self.assertNotEqual(self.data()["ticket_state"], "COMPLETE")
 
 
 if __name__ == "__main__":
