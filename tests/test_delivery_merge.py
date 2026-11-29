@@ -442,6 +442,18 @@ class TestIntegration(IntegrationCase):
 
 
 class TestNativeReviewCompletion(unittest.TestCase):
+    def test_terminal_legacy_status_without_native_check_reports_required_configuration(self):
+        status = {"id": 101, "name": "CodeRabbit", "app": "status", "head_sha": pub.HEAD,
+                  "status": "completed", "conclusion": "success"}
+        why, wait = dr.gates.review_problems([], pub.HEAD, ["coderabbitai[bot]"], lambda *_: True, checks=[status])
+        self.assertTrue(why)
+        self.assertIn("reviews.review_progress", " ".join(why))
+        self.assertEqual(wait, [])
+        why, wait = dr.gates.review_problems([], pub.HEAD, ["coderabbitai[bot]"], lambda *_: True,
+                                            checks=[dict(status, status="in_progress", conclusion=None)])
+        self.assertEqual(why, [])
+        self.assertTrue(wait)
+
     def test_conversation_author_uses_the_canonical_rest_identity_and_type(self):
         gh = dr.adapters.GitHub(lambda *_: None, pub.SLUG)
         block = {"repository": {"pullRequest": {"reviewThreads": {"nodes": [{"id": "THREAD1", "isResolved": False,

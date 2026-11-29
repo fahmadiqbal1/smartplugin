@@ -85,6 +85,11 @@ def review_problems(reviews, head, required, is_ancestor, checks=()):
         if who.lower() == "coderabbitai[bot]":
             if mine and same(mine[-1].get("commit"), head) and mine[-1].get("state") not in ("APPROVED", "COMMENTED"):
                 why.append(f"the latest review of this head by {who} is not active completed review proof")
+            elif (not any(r.get("name") == "CodeRabbit" and r.get("app") == "coderabbitai" for r in checks)
+                  and any(r.get("name") == "CodeRabbit" and r.get("app") == "status" and r.get("status") == "completed"
+                          for r in checks)):
+                why.append("CodeRabbit's legacy commit status cannot prove review completion; enable "
+                           "reviews.review_progress to publish the required native CodeRabbit check run")
             elif not code_review_completed(checks, head):
                 wait.append(f"no completed native review by {who} of this head yet")
             continue
