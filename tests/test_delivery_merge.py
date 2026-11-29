@@ -122,6 +122,37 @@ class IntegrationCase(pub.PubCase):
 
 
 class TestIntegration(IntegrationCase):
+    def test_only_closed_native_bot_conversations_are_resolved_automatically(self):
+        for bot in (False, True):
+            with self.subTest(bot=bot):
+                self.setUp()
+                self.ready()
+                thread = {"id": "THREAD1", "resolved": False, "outdated": False, "body": "Synthetic review finding",
+                          "author": "review-bot", "bot": bot}
+                dr.observed_findings(self.ctx(), "ACME-1", "P1", {"number": 21}, [], [thread])
+                self.lg("finding-close", pub.PROFILE, "ACME-1", "F1", "--as", "rejected", "--reason",
+                        "The fixture's evidence disproves the concern", "--evidence", str(self.evidence))
+                def resolve(_):
+                    thread["resolved"] = True
+                    return {"ok": True}
+                with mock.patch.object(dr.adapters.GitHub, "threads", return_value=[thread]), \
+                     mock.patch.object(dr.adapters.GitHub, "resolve_thread", side_effect=resolve) as write:
+                    self.go(once=True)
+                self.assertEqual(write.call_count, 1 if bot else 0)
+                self.assertEqual(self.svc.ops("merge"), [])
+
+    def test_clean_coderabbit_completion_without_a_review_object_allows_merge(self):
+        self.ready()
+        p = self.root / "repos" / (pub.PROFILE + ".md")
+        p.write_text(p.read_text().replace("Required reviewers: review-bot", "Required reviewers: coderabbitai[bot]"))
+        self.quiet(dr.main, "resume", "--product", pub.P, "--by", "owner", "--note", "name native reviewer", "--scope")
+        self.svc.checks[pub.HEAD].append({"id": 101, "name": "CodeRabbit", "app": {"slug": "coderabbitai"},
+            "status": "completed", "conclusion": "success", "head_sha": pub.HEAD, "output": {"title": "Finished"}})
+        with mock.patch.object(dr.adapters.GitHub, "reviews", return_value=[]):
+            self.assertEqual(self.go(once=True).status, "DISPATCHED")
+        self.assertEqual(len(self.svc.ops("merge")), 1)
+        self.assertEqual(self.runs, [])
+
     def test_optional_queued_check_does_not_block_the_configured_ci_set(self):
         self.ready()
         self.svc.checks[pub.HEAD].append({"id": 100, "name": "optional", "app": {"slug": "other-app"},
@@ -408,6 +439,52 @@ class TestIntegration(IntegrationCase):
         runs = [{"id": 20, "name": "ci", "app": "github-actions", "status": "completed", "conclusion": "failure"},
                 {"id": 10, "name": "ci", "app": "github-actions", "status": "completed", "conclusion": "success"}]
         self.assertTrue(dr.gates.check_problems([("ci", "github-actions")], runs, pub.HEAD)[0])
+
+
+class TestNativeReviewCompletion(unittest.TestCase):
+    def test_conversation_author_uses_the_canonical_rest_identity_and_type(self):
+        gh = dr.adapters.GitHub(lambda *_: None, pub.SLUG)
+        block = {"repository": {"pullRequest": {"reviewThreads": {"nodes": [{"id": "THREAD1", "isResolved": False,
+            "isOutdated": False, "comments": {"nodes": [{"databaseId": 10, "path": "src/a.py", "body": "finding",
+                "author": {"login": "coderabbitai"}}]}}], "pageInfo": {"hasNextPage": False, "endCursor": None}}}}}
+        for login, kind in (("coderabbitai[bot]", "Bot"), ("reviewer", "User")):
+            with self.subTest(kind=kind), mock.patch.object(gh, "graphql", return_value=block), \
+                 mock.patch.object(gh, "pages", return_value=[{"id": 10, "body": "finding",
+                     "user": {"login": login, "type": kind}}]):
+                thread = gh.threads(21)[0]
+                self.assertEqual(thread["author"], login)
+                self.assertEqual(thread["bot"], kind == "Bot")
+
+    def test_only_latest_successful_final_head_check_from_coderabbit_counts(self):
+        check = {"id": 101, "name": "CodeRabbit", "app": "coderabbitai", "head_sha": pub.HEAD,
+                 "title": "Finished", "status": "completed", "conclusion": "success"}
+        reviewer = ["coderabbitai[bot]"]
+        gate = lambda runs: dr.gates.review_problems([], pub.HEAD, reviewer, lambda *_: True, checks=runs)
+        self.assertEqual(gate([check]), ([], []))
+        for change in ({"app": "other-app"}, {"name": "ci"}, {"head_sha": pub.BASE_SHA}, {"head_sha": None},
+                       {"title": "Review paused"}, {"title": None}, {"status": "in_progress"},
+                       {"conclusion": "skipped"}, {"conclusion": "neutral"}, {"conclusion": "failure"}, {"id": None}):
+            with self.subTest(change=change):
+                why, wait = gate([dict(check, **change)])
+                self.assertTrue(why or wait)
+        for runs in ([], [check, dict(check, id=102, status="in_progress", conclusion=None)],
+                     [check, dict(check, id=None)]):
+            with self.subTest(runs=runs):
+                why, wait = gate(runs)
+                self.assertTrue(why or wait)
+
+    def test_completion_does_not_override_review_withdrawal_or_another_required_reviewer(self):
+        check = {"id": 101, "name": "CodeRabbit", "app": "coderabbitai", "head_sha": pub.HEAD,
+                 "title": "Finished", "status": "completed", "conclusion": "success"}
+        for state in ("CHANGES_REQUESTED", "DISMISSED", "PENDING"):
+            with self.subTest(state=state):
+                review = {"id": 7, "login": "coderabbitai[bot]", "commit": pub.HEAD, "state": state}
+                why, wait = dr.gates.review_problems([review], pub.HEAD, ["coderabbitai[bot]"], lambda *_: True,
+                                                     checks=[check])
+                self.assertTrue(why)
+        why, wait = dr.gates.review_problems([], pub.HEAD, ["coderabbitai[bot]", "another-reviewer"],
+                                             lambda *_: True, checks=[check])
+        self.assertTrue(why or wait)
 
 
 if __name__ == "__main__":

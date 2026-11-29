@@ -56,12 +56,20 @@ def qualifies(r):
     """A completed review that can be proof: native approval or explicitly observed provider completion; never a skipped,
     errored, empty or dismissed one."""
     # Review prose may discuss rate limiting or errors in the FEATURE. It is not a provider status field.
-    if str(r.get("login", "")).lower() == "coderabbitai[bot]":
-        return r.get("state") in ("APPROVED", "COMMENTED") and r.get("completed_review") is True
     return r.get("state") == "APPROVED" or (r.get("state") == "COMMENTED" and r.get("completed_review") is True)
 
 
-def review_problems(reviews, head, required, is_ancestor):
+def code_review_completed(runs, head):
+    """CodeRabbit publishes clean, zero-comment reviews as a native check without a GitHub review object."""
+    rows = [r for r in runs if r.get("name") == "CodeRabbit" and r.get("app") == "coderabbitai"]
+    if not rows or any(type(r.get("id")) is not int or r["id"] <= 0 for r in rows):
+        return False
+    latest = max(rows, key=lambda r: r["id"])
+    return (same(latest.get("head_sha"), head) and latest.get("title") == "Finished"
+            and latest.get("status") == "completed" and latest.get("conclusion") == "success")
+
+
+def review_problems(reviews, head, required, is_ancestor, checks=()):
     """Each required reviewer needs a completed review of the FINAL head. An older review is stale (pending: the
     reviewer may still come). An incremental review counts only with a whole-range baseline review and an
     unbroken chain of ancestors up to the head."""
@@ -71,11 +79,17 @@ def review_problems(reviews, head, required, is_ancestor):
     for who in required:
         mine = sorted([r for r in reviews if str(r.get("login", "")).lower() == who.lower()],
                       key=lambda r: (r.get("time") or "", r.get("id") or 0))
+        if mine and mine[-1].get("state") == "CHANGES_REQUESTED":
+            why.append(f"{who} requested changes")
+            continue
+        if who.lower() == "coderabbitai[bot]":
+            if mine and same(mine[-1].get("commit"), head) and mine[-1].get("state") not in ("APPROVED", "COMMENTED"):
+                why.append(f"the latest review of this head by {who} is not active completed review proof")
+            elif not code_review_completed(checks, head):
+                wait.append(f"no completed native review by {who} of this head yet")
+            continue
         if not mine:
             wait.append(f"no review by {who} yet")
-            continue
-        if mine[-1].get("state") == "CHANGES_REQUESTED":
-            why.append(f"{who} requested changes")
             continue
         good = [r for r in mine if qualifies(r)]
         if not good:

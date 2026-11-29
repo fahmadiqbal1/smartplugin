@@ -2727,7 +2727,8 @@ def integrate(ctx, f, cl, info, model, res):
             return dispatch(ctx, f, work, info, model, None, res)
         for t in threads:
             finding = mapped.get(t["id"])
-            if not t["resolved"] and finding and finding["status"] == "closed" and t.get("author") in info["reviewers"]:
+            if (not t["resolved"] and t.get("bot") is True and finding and finding["status"] == "closed"
+                    and t.get("author") in info["reviewers"]):
                 closed = finding["closed"]
                 if closed["as"] == "fixed" and not gh.is_ancestor(closed["revision"], pr["head"]):
                     return hold_with(res, ticket, "a conversation's fix is not contained in the PR head")
@@ -2735,17 +2736,8 @@ def integrate(ctx, f, cl, info, model, res):
                           "branch": pr["branch"], "pr": pr["number"], "thread": t["id"]}
                 return write_step(ctx, f, gh, intent, lambda: gh.resolve_thread(t["id"]), res)
         runs = gh.check_runs(pr["head"], statuses=True)
-        code_reviews = [c for c in runs if c["name"] == "CodeRabbit" and c["app"] == "coderabbitai"]
-        latest = (max(code_reviews, key=lambda c: c.get("id") or 0) if code_reviews
-                and (len(code_reviews) == 1 or all(type(c.get("id")) is int for c in code_reviews)) else None)
-        for r in reviews:
-            # Explicit CodeRabbit completion; a nonempty arbitrary COMMENTED review never qualifies.
-            r["completed_review"] = bool(r["login"].lower() == "coderabbitai[bot]" and latest
-                and latest.get("title") == "Finished" and latest["status"] == "completed"
-                and latest["conclusion"] == "success"
-                and ledger.same_sha(latest.get("head_sha"), pr["head"]))
         bad, pending = gates.check_problems(info["checks"], runs, pr["head"])
-        for problems in (gates.review_problems(reviews, pr["head"], info["reviewers"], gh.is_ancestor),
+        for problems in (gates.review_problems(reviews, pr["head"], info["reviewers"], gh.is_ancestor, checks=runs),
                          gates.human_problems(reviews, pr["head"], info["approvers"], pr["author"], gh.is_ancestor),
                          gates.thread_problems(threads), gates.mergeable_problems(pr)):
             bad += problems[0]

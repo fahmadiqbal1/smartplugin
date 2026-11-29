@@ -290,8 +290,13 @@ class GitHub:
                         if not is_int(root):
                             raise CollectorError("review thread has no native root comment identity")
                         replies = [c for c in comments if c.get("id") == root or c.get("in_reply_to_id") == root]
-                        if not any(c.get("id") == root for c in replies):
+                        root_comment = next((c for c in replies if c.get("id") == root), None)
+                        if root_comment is None:
                             raise CollectorError("review thread comment listing is incomplete")
+                        user = root_comment.get("user") or {}
+                        if not isinstance(user, dict) or not isinstance(user.get("login"), str) or not user["login"]:
+                            raise CollectorError("review thread has no native author identity")
+                        thread.update(author=user["login"], bot=user.get("type") == "Bot")
                         thread["body"] = "\n\n".join(text(c.get("body"), None) for c in sorted(replies, key=lambda c: c["id"]))
                 return out
             if not (isinstance(after, str) and OPAQUE_RE.match(after)):
