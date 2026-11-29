@@ -1,7 +1,7 @@
 {
   "name": "fahmad-pipeline",
-  "version": "0.3.5",
-  "description": "Goal-driven, multi-model ticket-to-pull-request workflow: /work PROJ-123 plans goals from a Linear ticket, delivers them test-first, and keeps an evidence ledger.",
+  "version": "0.4.0",
+  "description": "Feature delivery with scoped source intake, serial Opus/Sonnet work, revision-bound evidence, review fixes and gated integration.",
   "author": {
     "name": "Fahmad"
   }

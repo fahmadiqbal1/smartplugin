@@ -32,7 +32,9 @@ BASE_COMMIT = "157cda3"
 UNTOUCHED = [
     "skills/sync-branch", "skills/compare-branches",
     "hooks", "settings",
-    "scripts/ledger.py", "scripts/model-audit.sh", "scripts/find-python.sh",
+    # scripts/ledger.py is intentionally not listed: the approved feature-scoped delivery change
+    # extends the ledger on purpose, and tests/test_ledger.py covers the new behaviour.
+    "scripts/model-audit.sh", "scripts/find-python.sh",
     "scripts/detect-base.sh", "scripts/branch-overlap.sh", "scripts/pr-threads.sh",
     "install.sh",
 ]
@@ -266,7 +268,7 @@ class AgentFiles(unittest.TestCase):
         self.assertEqual(frontmatter(GATE).get("tools"), "Read, Grep, Glob")
 
     def test_product_shaper_tools_are_read_only(self):
-        self.assertEqual(frontmatter(SHAPER).get("tools"), "Read, Grep, Glob")
+        self.assertEqual(frontmatter(SHAPER).get("tools"), "Read, Grep, Glob, Skill")
 
     def test_ticket_gate_uses_planner_questions_verbatim(self):
         lines = [ln for ln in read(PLANNER).splitlines() if ln.startswith("The four questions:")]

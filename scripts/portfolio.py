@@ -138,14 +138,15 @@ def file_sha(p):
 
 # ------------------------------------------------------------------ persistence
 
-def lock_path(product=None):
+def lock_path(product=None, kind="record"):
     """The lock file for a product's record (a product id), or for the mechanisms registry (no argument).
+    `kind` names another per-product lock, such as the headless runner's one-live-writer lock ("run").
 
     Lock files live in <state root>/.locks/, are never removed, and must not lead outside the state root.
     A product id cannot contain '.', so the two kinds of name never collide."""
     root = real(state_root())
     base = Path(root) / ".locks"
-    f = base / (f"{product}.record.lock" if product else "mechanisms.registry.lock")
+    f = base / (f"{product}.{kind}.lock" if product else "mechanisms.registry.lock")
     if not (is_inside(real(base), root) and is_inside(real(f), real(base))):
         raise Refused(f"the lock folder {base} resolves outside the state root; refusing to use it")
     return f
@@ -185,14 +186,14 @@ def _unlock(fd):
 
 
 @contextlib.contextmanager
-def file_lock(path, what=None):
-    """Hold an exclusive lock on `path` for the block, waiting up to LOCK_WAIT_SECONDS for another command."""
+def file_lock(path, what=None, wait=None):
+    """Hold an exclusive lock on `path` for the block, waiting up to `wait` (default LOCK_WAIT_SECONDS) for another command."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(str(path), os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o666)
     locked = False
     try:
-        deadline = time.monotonic() + LOCK_WAIT_SECONDS
+        deadline = time.monotonic() + (LOCK_WAIT_SECONDS if wait is None else wait)
         while not _try_lock(fd):
             if time.monotonic() >= deadline:
                 raise Refused(f"{what or path.name} is busy (another portfolio.py command holds it); try again")
@@ -1365,6 +1366,13 @@ def cmd_publish_plan(a, pdir, data):
             added = True
         order.append(ek)
     for d in plain:
+        if getattr(a, "local_dependencies", False):
+            # Autonomous ordering uses this canonical batch. Linear's relation mutation can replace
+            # concurrent human relations and offers no conditional-create primitive, so do not call it.
+            own = j[f"{a.product}/{m}/{d['id']}"]
+            own["depends"] = list(dict.fromkeys(own["depends"] +
+                [f"{a.product}/{m}/{x}" for x in d.get("depends") or [] if x in plain_ids]))
+            continue
         for x in d.get("depends") or []:
             if x in plain_ids or ISSUE_RE.fullmatch(x):
                 ek = f"{a.product}/{m}/{d['id']}/blocked-by/{x}"
@@ -2111,12 +2119,15 @@ def cmd_attempt(a, pdir, data):
     print(f"{action}: {a.result} recorded")
 
 
-def stopped_attempts(data):
-    """(action, retry condition) for the first action with two failures of the same inputs and no pass since."""
+def stopped_attempts(data, only=None):
+    """(action, retry condition) for the first action with two failures of the same inputs and no pass since.
+    `only` limits the check to one action."""
     by = {}
     for r in data.get("attempt_log") or []:
         by.setdefault(r["action"], []).append(r)
     for action in sorted(by):
+        if only is not None and action != only:
+            continue
         run, counts, stopped = [], {}, None
         for r in by[action]:
             if r["result"] == "pass":

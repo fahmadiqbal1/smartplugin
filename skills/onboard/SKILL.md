@@ -10,7 +10,7 @@ Product, repository and workflow: $ARGUMENTS
 The lead approves in plain language; you coordinate. `portfolio.py` holds the product's record. This skill reads the product repository and changes nothing in it. The plugin root is two levels above this skill's base directory ("Base directory for this skill" is shown when it loads). Run the script as `python3 "<plugin root>/scripts/portfolio.py" ...` (or `python` or `py -3` where `python3` is not installed). Below, `portfolio.py <command>` means that call, and `<repo>` is the path to the product repository.
 
 ## Preflight (stop at the first failure)
-1. Your own model ID (from your system prompt) must be `claude-opus-5-5`. Otherwise tell the lead to run `/model opus` and stop.
+1. Role models come from the agent files (the role config). If your system prompt names a model other than the orchestrator's declared one, tell the lead once; a self-reported ID is a claim, not verification, so it is noted, not a stop.
 2. `portfolio.py status <product>`. No record: ask the lead for the product's display name and the client label, then `portfolio.py init <product> --name <name> --client <client>`. The first two lines of `status` give the product folder (`folder: ...`) and its marker (`canary: ...`); below, `<folder>` means that folder.
 3. `portfolio.py bind <product>`. Refused because this session already serves another product: tell the lead to start a new session, and stop.
 4. `<repo>` must be a Git repository (`git -C <repo> rev-parse --show-toplevel`). Otherwise stop. If the `destination:` line of `status` is not `not recorded`, run `portfolio.py check-destination <product> --repo-remote <git -C <repo> remote get-url origin> --linear-team-id <id> --project-id <id>` with the ids from that line (`portfolio.py` normalises both URLs before comparing). `REFUSED` naming `repo_remote`: stop before any assessment; `<repo>` is not this product's repository, and another one is recorded only through an approved destination replacement in `/shape`. With no destination recorded, go on; `/shape` records it later.
@@ -87,4 +87,4 @@ First read each covering issue's current status (Linear, read-only); an issue is
 ## If a tool is unavailable
 - Linear not connected: skip the ticket lookup in Step 2 and say so; the rest runs on.
 - A command cannot run (no credentials, a script the lead has not cleared): record it as not run and mark the step unverified.
-- A model other than `claude-opus-5-5`: stop and ask the lead.
+- A model other than the role config's: tell the lead and note it; continue unless the lead decides otherwise.

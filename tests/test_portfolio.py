@@ -1,6 +1,6 @@
 """Tests for scripts/portfolio.py, packages 1a, 1b and 1c. Run: python -m unittest discover -s tests -v
 
-Each test drives the real command line against temporary folders. HOME, USERPROFILE and both state roots
+Domain tests call the real CLI handler against temporary folders. Startup and concurrency tests use real processes. HOME, USERPROFILE and both state roots
 point into the temporary folder, so nothing touches the real home folder. Synthetic data only.
 """
 import contextlib
@@ -66,6 +66,8 @@ def draft_text(product, milestone, draft):
 
 
 class PortfolioCase(unittest.TestCase):
+    process_cli = False
+
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
@@ -77,10 +79,19 @@ class PortfolioCase(unittest.TestCase):
         self.env.update(HOME=str(self.home), USERPROFILE=str(self.home),
                         FAHMAD_PORTFOLIO_STATE=str(self.root), FAHMAD_PIPELINE_STATE=str(self.ledger))
         self.pdir = self.root / P
+        self.tool = None if self.process_cli else load_portfolio()
 
     def proc(self, *args, env=None):
-        return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True,
-                              env=env or self.env, encoding="utf-8")
+        argv = [sys.executable, str(SCRIPT), *args]
+        if self.process_cli:
+            return subprocess.run(argv, capture_output=True, text=True, env=env or self.env, encoding="utf-8")
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, env or self.env, clear=True), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = self.tool.main([os.fsdecode(arg) for arg in args])
+            except SystemExit as error:
+                code = error.code or 0
+        return subprocess.CompletedProcess(argv, code, out.getvalue(), err.getvalue())
 
     def cli(self, *args, env=None):
         p = self.proc(*args, env=env)
@@ -175,6 +186,8 @@ class BatchCase(PortfolioCase):
 
 
 class TestGeneral(PortfolioCase):
+    process_cli = True
+
     def test_init_creates_record_and_canary(self):
         out = self.init()
         d = self.data()
@@ -3253,6 +3266,7 @@ class TestRedirectedWrites(PortfolioCase):
 
 class TestConcurrency(PortfolioCase):
     """Session binding is created exclusively; every writer, init and the mechanisms registry hold a lock."""
+    process_cli = True
 
     def setUp(self):
         super().setUp()

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0 (2026-11-28)
+
+- Reduce unnecessary specialist skill preloads and repeated CLI-test interpreter startup. Preserve models, behavior assertions and real process/concurrency coverage; checkpoint-note churn no longer counts as delivery progress.
+- Add opt-in serial delivery from a versioned source snapshot or an existing feature batch, reusing the portfolio journal and feature ledger. One Linear ticket per feature; internal goals, multiple PRs and related minor findings remain there.
+- Bind local evidence and review coverage to revisions. Require every slice merged, every fix included and passing integrated acceptance before feature completion. Historical unbound evidence remains readable as legacy.
+- Add native identity, destination and scoped data checks; complete requirements and feedback travel on stdin without token caps. Keep one writer, preserve foreign edits, checkpoint quota interruptions, and diagnose repeated failures before escalation.
+- Journal and read back feature creation, ordinary branch pushes, draft PR creation, readiness, verified bot conversation resolution, merge and narrow Linear completion. Uncertain writes are reconciled rather than blindly repeated.
+- Gate merge on current checks from expected apps, actual completed review, range coverage, resolved findings and applicable strict server protection. Repair ordinary base advancement without rewriting history. Validate effective Linear states and Git automation.
+- Preserve manual defaults, existing records and installed configuration. Native headless execution is POSIX-only. No new database, orchestration service, dependency, automatic account rotation or global permission changes.
+
 ## 0.3.5 (2026-11-25)
 
 Finalization corrections only; no runtime, schema, guard, CI, model, tool or permission change.
